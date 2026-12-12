@@ -1,0 +1,315 @@
+use crate::{
+    engine::{Model, RATE, Turn},
+    notes::{DEFAULT, Receipt},
+    speaker::Profile,
+};
+use anyhow::{Result, ensure};
+use chrono::{DateTime, FixedOffset, Local};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{BufReader, Write},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+#[derive(Serialize, Deserialize, PartialEq, Clone, Debug)]
+pub struct Identity {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    modified: std::time::SystemTime,
+    created: std::time::SystemTime,
+}
+impl Identity {
+    pub fn read(path: &Path) -> Result<Self> {
+        let m = path.symlink_metadata()?;
+        ensure!(m.is_file(), "Not a regular audio file");
+        Ok(Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            size: m.len(),
+            modified: m.modified()?,
+            created: m.created()?,
+        })
+    }
+}
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum Input {
+    Microphone,
+    System,
+    Both,
+    Import,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum Phase {
+    Recording,
+    Interrupted,
+    Queued,
+    Processing,
+    Exporting,
+    Conflict,
+    Complete,
+    Failed,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Place {
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+impl Place {
+    pub fn nearby(&self, lat: f64, lon: f64) -> bool {
+        let dy = (self.lat - lat).to_radians();
+        let dx = (self.lon - lon).to_radians() * lat.to_radians().cos();
+        dx.hypot(dy) * 6371000. < 100.
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Settings {
+    pub recording: PathBuf,
+    pub export: PathBuf,
+    pub input: Input,
+    pub model: Model,
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
+    pub language: String,
+    pub hints: String,
+    pub days: i64,
+    pub link: bool,
+    pub template: String,
+    pub locate: bool,
+    pub places: Vec<Place>,
+    pub profiles: Vec<Profile>,
+    pub setup: bool,
+}
+fn default_ui_language() -> String {
+    "ko".into()
+}
+impl Settings {
+    pub fn new(root: &Path) -> Self {
+        Self {
+            recording: root.join("Audio"),
+            export: root.join("Notes"),
+            input: Input::Microphone,
+            model: Model::default(),
+            ui_language: default_ui_language(),
+            language: "ko".into(),
+            hints: String::new(),
+            days: 0,
+            link: false,
+            template: DEFAULT.into(),
+            locate: false,
+            places: vec![],
+            profiles: vec![],
+            setup: false,
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: Uuid,
+    pub topic: String,
+    pub source: Input,
+    pub start: DateTime<FixedOffset>,
+    pub imported: Option<DateTime<FixedOffset>>,
+    pub known_date: bool,
+    pub audio: PathBuf,
+    pub original: Option<Identity>,
+    pub frames: usize,
+    pub phase: Phase,
+    pub error: String,
+    pub model: Model,
+    pub revision: String,
+    pub pending: Option<Model>,
+    pub language: String,
+    pub hints: String,
+    pub turns: Vec<Turn>,
+    pub staged: Vec<Turn>,
+    pub progress: usize,
+    pub marks: Vec<(usize, String)>,
+    pub place: String,
+    pub tags: String,
+    pub favorite: bool,
+    pub trash: bool,
+    pub pin: bool,
+    pub expired: bool,
+    pub completed: Option<i64>,
+    pub receipt: Option<Receipt>,
+    pub publishing: Option<Receipt>,
+}
+impl Entry {
+    pub fn new(s: &Settings) -> Self {
+        let id = Uuid::new_v4();
+        Self {
+            id,
+            topic: String::new(),
+            source: s.input,
+            start: Local::now().fixed_offset(),
+            imported: None,
+            known_date: true,
+            audio: s.recording.join(format!("{id}.wav")),
+            original: None,
+            frames: 0,
+            phase: Phase::Recording,
+            error: String::new(),
+            model: s.model,
+            revision: s.model.revision().into(),
+            pending: None,
+            language: s.language.clone(),
+            hints: s.hints.clone(),
+            turns: vec![],
+            staged: vec![],
+            progress: 0,
+            marks: vec![],
+            place: String::new(),
+            tags: String::new(),
+            favorite: false,
+            trash: false,
+            pin: false,
+            expired: false,
+            completed: None,
+            receipt: None,
+            publishing: None,
+        }
+    }
+    pub fn import(s: &Settings, url: PathBuf, date: Option<DateTime<FixedOffset>>) -> Result<Self> {
+        let mut e = Self::new(s);
+        e.imported = Some(e.start);
+        e.known_date = date.is_some();
+        if let Some(d) = date {
+            e.start = d;
+        }
+        e.topic = url.file_stem().unwrap_or_default().to_string_lossy().into();
+        e.original = Some(Identity::read(&url)?);
+        e.source = Input::Import;
+        e.audio = url;
+        e.phase = Phase::Queued;
+        Ok(e)
+    }
+    pub fn title(&self) -> String {
+        if self.topic.trim().is_empty() {
+            format!("Untitled {}", self.start.format("%Y-%m-%d %H-%M-%S"))
+        } else {
+            self.topic.clone()
+        }
+    }
+    pub fn matches(&self, q: &str) -> bool {
+        let q = q.to_lowercase();
+        self.title().to_lowercase().contains(&q)
+            || self.turns.iter().any(|t| {
+                t.text.to_lowercase().contains(&q) || t.speaker.to_lowercase().contains(&q)
+            })
+    }
+    pub fn available(&self) -> bool {
+        !self.expired
+            && self.original.is_some()
+            && Identity::read(&self.audio).ok() == self.original
+    }
+    pub fn journal(&self) -> PathBuf {
+        self.audio.with_extension("pcm")
+    }
+    pub fn usage(&self) -> u64 {
+        if self.source == Input::Import {
+            return 0;
+        }
+        if let Some(id) = &self.original
+            && self.available()
+        {
+            return id.size;
+        }
+        self.journal()
+            .metadata()
+            .map(|m| m.len())
+            .unwrap_or_default()
+    }
+    pub fn eligible(&self, days: i64, now: i64) -> bool {
+        matches!(days, 7 | 30 | 90)
+            && self.source != Input::Import
+            && self.phase == Phase::Complete
+            && !self.pin
+            && self.receipt.is_some()
+            && !self.turns.is_empty()
+            && self.completed.is_some_and(|at| now - at >= days * 86400)
+            && self.available()
+    }
+    pub fn expire(&mut self, days: i64, now: i64) -> Result<()> {
+        if !self.eligible(days, now) {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir_in(self.audio.parent().unwrap())?;
+        let moved = dir.path().join("pending");
+        fs::rename(&self.audio, &moved)?;
+        if Identity::read(&moved).ok() != self.original {
+            let _preserved = dir.keep();
+            if !self.audio.try_exists()? {
+                fs::rename(moved, &self.audio)?;
+            }
+            anyhow::bail!("Recording was replaced");
+        }
+        fs::remove_file(moved)?;
+        self.expired = true;
+        Ok(())
+    }
+    pub fn save(&self, root: &Path) -> Result<()> {
+        save(
+            &root.join("Entries").join(format!("{}.json", self.id)),
+            self,
+        )
+    }
+    pub fn retry(&mut self, model: Model) {
+        if self.pending.unwrap_or(self.model) != model
+            || !self.turns.is_empty() && self.pending.is_none()
+        {
+            self.progress = 0;
+            self.staged.clear();
+        }
+        self.pending = Some(model);
+        self.phase = Phase::Queued;
+        self.error.clear();
+    }
+}
+pub fn save(path: &Path, value: &impl Serialize) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    serde_json::to_writer(&mut file, value)?;
+    file.flush()?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+pub fn load(root: &Path) -> Result<(Settings, Vec<Entry>)> {
+    let path = root.join("settings.json");
+    let settings: Settings = if path.try_exists()? {
+        serde_json::from_reader(BufReader::new(fs::File::open(path)?))?
+    } else {
+        Settings::new(root)
+    };
+    for dir in ["Audio", "Notes", "Entries"] {
+        fs::create_dir_all(root.join(dir))?;
+    }
+    let mut entries = vec![];
+    for file in fs::read_dir(root.join("Entries"))? {
+        let path = file?.path();
+        if path.extension().is_some_and(|x| x == "json") {
+            let mut e: Entry = serde_json::from_reader(BufReader::new(fs::File::open(path)?))?;
+            if e.phase == Phase::Recording {
+                e.frames = e
+                    .journal()
+                    .metadata()
+                    .map(|m| m.len() as usize / 2)
+                    .unwrap_or_default();
+                e.phase = Phase::Interrupted;
+                e.save(root)?;
+            }
+            entries.push(e);
+        }
+    }
+    entries.sort_by_key(|e| std::cmp::Reverse(e.start));
+    Ok((settings, entries))
+}
+pub fn clock(frames: usize) -> String {
+    let s = frames / RATE;
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}

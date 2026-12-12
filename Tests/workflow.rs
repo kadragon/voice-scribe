@@ -1,0 +1,425 @@
+use anyhow::Result;
+use std::{fs, path::Path};
+use voice_scribe::{engine::*, library::*, notes::*, speaker::Profile};
+const NOW: i64 = 1700000000;
+fn fixture(root: &Path) -> Result<(Settings, Entry)> {
+    let (s, _) = load(root)?;
+    let mut e = Entry::new(&s);
+    e.topic = "../A:B / 한국어\n# {{title}}".into();
+    e.start = "2026-12-12T23:59:59+09:00".parse()?;
+    e.frames = 3 * RATE;
+    wave(&e.audio, std::iter::repeat_n(700, e.frames))?;
+    e.original = Some(Identity::read(&e.audio)?);
+    e.turns = vec![
+        Turn {
+            start: RATE,
+            end: RATE * 2,
+            text: "First".into(),
+            speaker: "A".into(),
+        },
+        Turn {
+            start: RATE * 2,
+            end: RATE * 3,
+            text: "Last".into(),
+            speaker: "A".into(),
+        },
+    ];
+    e.marks.push((RATE, "Note".into()));
+    Ok((s, e))
+}
+#[test]
+fn ten_notes_and_interrupted_receipts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for _ in 0..10 {
+        let (s, mut e) = fixture(root)?;
+        publish(root, &mut e, &s, Choice::Auto, NOW)?;
+        let path = e.receipt.as_ref().unwrap().path.clone();
+        assert_eq!(path.parent(), Some(s.export.as_path()));
+        let text = fs::read_to_string(&path)?;
+        assert_eq!(text, render(&e, DEFAULT, false)?);
+        let doc: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(text.split("---\n").nth(1).unwrap())?;
+        assert_eq!(doc["title"], e.topic);
+        assert_eq!(doc["recorded"], "2026-12-12T23:59:59+09:00");
+        assert!(doc["location"].is_null());
+        assert!(
+            text.contains("[00:00:01] Note") && text.contains("First") && text.contains("Last")
+        );
+        e.publishing = e.receipt.take();
+        e.phase = Phase::Exporting;
+        e.save(root)?;
+        let mut e = load(root)?
+            .1
+            .into_iter()
+            .find(|item| item.id == e.id)
+            .unwrap();
+        publish(root, &mut e, &s, Choice::Auto, NOW)?;
+        assert_eq!(e.receipt.unwrap().path, path);
+    }
+    assert_eq!(fs::read_dir(root.join("Notes"))?.count(), 10);
+    Ok(())
+}
+#[test]
+fn protected_retention_and_replacements() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    for days in [7, 30, 90] {
+        let (s, mut e) = fixture(root)?;
+        publish(root, &mut e, &s, Choice::Auto, NOW)?;
+        let bytes = fs::read(&e.audio)?;
+        let at = NOW + days * 86400;
+        for phase in [
+            Phase::Recording,
+            Phase::Interrupted,
+            Phase::Queued,
+            Phase::Processing,
+            Phase::Failed,
+            Phase::Exporting,
+            Phase::Conflict,
+        ] {
+            e.phase = phase;
+            e.expire(days, at)?;
+            assert_eq!(fs::read(&e.audio)?, bytes);
+        }
+        e.phase = Phase::Complete;
+        e.pin = true;
+        e.expire(days, at)?;
+        e.pin = false;
+        e.favorite = true;
+        e.expire(0, at)?;
+        e.expire(days, at - 1)?;
+        assert_eq!(fs::read(&e.audio)?, bytes);
+        e.expire(days, at)?;
+        e.save(root)?;
+        assert!(!e.audio.exists());
+        assert!(fs::read_to_string(&e.receipt.unwrap().path)?.contains("First"));
+        assert!(
+            load(root)?
+                .1
+                .iter()
+                .any(|e| e.expired && e.favorite && e.matches("last"))
+        );
+        let (_, mut e) = fixture(root)?;
+        publish(root, &mut e, &s, Choice::Auto, NOW)?;
+        fs::remove_file(&e.audio)?;
+        let other = vec![13; bytes.len()];
+        fs::write(&e.audio, &other)?;
+        e.expire(days, at)?;
+        let mut imported = Entry::import(&s, e.audio.clone(), None)?;
+        imported.turns = e.turns;
+        imported.trash = true;
+        publish(root, &mut imported, &s, Choice::Auto, NOW)?;
+        imported.expire(days, at)?;
+        assert_eq!(fs::read(&e.audio)?, other);
+        assert!(!imported.known_date);
+        assert!(!render(&imported, DEFAULT, false)?.contains("recorded:"));
+    }
+    Ok(())
+}
+#[test]
+fn conflict_choices_and_recheck() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, mut e) = fixture(root)?;
+    let write = |e: &mut Entry, c| publish(root, e, &s, c, NOW);
+    write(&mut e, Choice::Auto)?;
+    let path = e.receipt.as_ref().unwrap().path.clone();
+    e.topic = "Changed".into();
+    write(&mut e, Choice::Auto)?;
+    assert!(fs::read_to_string(&path)?.contains("Changed"));
+    fs::write(&path, "external")?;
+    write(&mut e, Choice::Auto)?;
+    assert_eq!(e.phase, Phase::Conflict);
+    let stale = external(&path)?.unwrap();
+    write(&mut e, Choice::Cancel)?;
+    assert_eq!(fs::read_to_string(&path)?, "external");
+    fs::write(&path, "concurrent")?;
+    write(&mut e, Choice::Overwrite(stale))?;
+    assert_eq!(e.phase, Phase::Conflict);
+    assert_eq!(fs::read_to_string(&path)?, "concurrent");
+    write(&mut e, Choice::Overwrite(external(&path)?.unwrap()))?;
+    assert_eq!(e.phase, Phase::Complete);
+    fs::write(&path, "preserve")?;
+    write(&mut e, Choice::Copy)?;
+    assert_eq!(fs::read_to_string(&path)?, "preserve");
+    fs::rename(&e.receipt.as_ref().unwrap().path, root.join("moved.md"))?;
+    write(&mut e, Choice::Auto)?;
+    assert_eq!(e.phase, Phase::Conflict);
+    write(&mut e, Choice::Copy)?;
+    fs::remove_file(&e.receipt.as_ref().unwrap().path)?;
+    write(&mut e, Choice::Auto)?;
+    assert_eq!(e.phase, Phase::Conflict);
+    Ok(())
+}
+#[test]
+fn crash_and_overlap() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, _) = load(root)?;
+    let mut e = Entry::new(&s);
+    fs::write(e.journal(), vec![1; 55 * RATE * 2])?;
+    e.save(root)?;
+    e = load(root)?.1.remove(0);
+    assert_eq!(e.frames, 55 * RATE);
+    assert_eq!(e.phase, Phase::Interrupted);
+    while let Some((end, words)) = chunk(&e.journal(), e.progress, e.progress >= 52 * RATE, |_| {
+        let offset = e.progress.saturating_sub(RATE * 2);
+        Ok([
+            (RATE, "First"),
+            (26 * RATE, "Boundary"),
+            (54 * RATE, "Last"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > offset)
+        .map(|(n, t)| Turn {
+            start: n - offset - 50,
+            end: n - offset + 50,
+            text: t.into(),
+            speaker: String::new(),
+        })
+        .collect())
+    })? {
+        e.progress = end;
+        e.staged.extend(words);
+        e.save(root)?;
+        e = load(root)?.1.remove(0);
+    }
+    assert_eq!(
+        e.staged.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+        ["First", "Boundary", "Last"]
+    );
+    assert_eq!(e.progress, 55 * RATE);
+    Ok(())
+}
+#[test]
+fn template_model_consent_and_revisions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, mut e) = fixture(root)?;
+    assert!(render(&e, "{{title}}", false).is_err());
+    assert!(render(&e, "---\ninvalid: [\n---\n{{transcript}}", false).is_err());
+    assert!(render(&e, "{{unknown}} {{transcript}}", false).is_err());
+    assert!(Model::Cohere.verify(&e.audio).is_err());
+    assert!(Profile::enroll("A", vec![1., 0.], false).is_err());
+    let mut p = Profile::enroll("A", vec![1., 0.], true)?;
+    assert_eq!(Profile::identify(&[1., 0.], &[p.clone()]), None);
+    p.calibrate(&[vec![0.9, 0.2]], &[vec![0., 1.]])?;
+    s.profiles.push(p);
+    s.model = Model::Base;
+    save(&root.join("settings.json"), &s)?;
+    let (mut s, _) = load(root)?;
+    assert_eq!(s.model, Model::Base);
+    assert_eq!(
+        Profile::identify(&[1., 0.], &s.profiles),
+        Some("A".to_owned())
+    );
+    s.profiles.clear();
+    save(&root.join("settings.json"), &s)?;
+    assert_eq!(Profile::identify(&[1., 0.], &load(root)?.0.profiles), None);
+    let old = e.turns.clone();
+    e.retry(Model::Base);
+    e.phase = Phase::Failed;
+    e.trash = true;
+    e.save(root)?;
+    let loaded = load(root)?.1.remove(0);
+    assert_eq!(loaded.turns, old);
+    assert!(loaded.trash && loaded.available());
+    Ok(())
+}
+
+#[test]
+fn nearby_rooms_and_private_coordinates() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, mut e) = fixture(root)?;
+    s.locate = true;
+    s.places = vec![
+        Place {
+            name: "Room A".into(),
+            lat: 37.123456,
+            lon: 127.654321,
+        },
+        Place {
+            name: "Room B".into(),
+            lat: 37.123457,
+            lon: 127.654322,
+        },
+    ];
+    save(&root.join("settings.json"), &s)?;
+    let (s, _) = load(root)?;
+    for room in &s.places {
+        assert!(room.nearby(37.12345, 127.65432));
+        assert!(!room.nearby(37.12545, 127.65432));
+    }
+    let mut imported = Entry::import(&s, e.audio.clone(), None)?;
+    imported.turns = e.turns.clone();
+    for item in [&mut imported, &mut e] {
+        publish(root, item, &s, Choice::Auto, NOW)?;
+        let text = fs::read_to_string(&item.receipt.as_ref().unwrap().path)?;
+        assert!(!text.contains("location:") && !text.contains("Room"));
+    }
+    for room in &s.places {
+        e.place = room.name.clone();
+        publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    }
+    let entries = load(root)?.1;
+    assert!(
+        entries
+            .iter()
+            .find(|x| x.id == imported.id)
+            .unwrap()
+            .place
+            .is_empty()
+    );
+    assert_eq!(
+        entries.iter().find(|x| x.id == e.id).unwrap().place,
+        "Room B"
+    );
+    let note = fs::read_to_string(&e.receipt.unwrap().path)?;
+    let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(note.split("---\n").nth(1).unwrap())?;
+    assert_eq!(doc["location"], "Room B");
+    assert!(!note.contains("Room A"));
+    for file in fs::read_dir(s.export)? {
+        let text = fs::read_to_string(file?.path())?;
+        assert!(!text.contains("37.123") && !text.contains("127.654"));
+    }
+    Ok(())
+}
+
+#[test]
+fn uncertain_voices_and_corrected_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, mut e) = fixture(root)?;
+    let settings = root.join("settings.json");
+    let mut a = Profile::enroll("A", vec![1., 0.], true)?;
+    let mut b = Profile::enroll("B", vec![0., 1.], true)?;
+    a.calibrate(&[vec![0.9, 0.2]], &[vec![0., 1.]])?;
+    b.calibrate(&[vec![0.2, 0.9]], &[vec![1., 0.]])?;
+    let mut ambiguous = a.clone();
+    assert!(
+        ambiguous
+            .calibrate(&[vec![0.9, 0.2]], &[vec![0.9, 0.3]])
+            .is_err()
+    );
+    assert_eq!(Profile::identify(&[1., 0.], &[ambiguous]), None);
+    s.profiles = vec![a, b];
+    save(&settings, &s)?;
+    let (mut s, _) = load(root)?;
+    assert_eq!(Profile::identify(&[0.7, 0.71], &s.profiles), None);
+    assert_eq!(Profile::identify(&[-1., -1.], &s.profiles), None);
+    let known = [0.1, 0.95];
+    assert_eq!(Profile::identify(&known, &s.profiles).as_deref(), Some("B"));
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    e.turns[1].speaker = "B".into();
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let path = e.receipt.unwrap().path;
+    let corrected = fs::read_to_string(&path)?;
+    assert!(corrected.contains("**A** First") && corrected.contains("**B** Last"));
+    assert!(!corrected.contains("threshold") && !corrected.contains("voice"));
+    s.profiles.remove(1);
+    save(&settings, &s)?;
+    let (s, entries) = load(root)?;
+    assert_eq!(Profile::identify(&known, &s.profiles), None);
+    assert_eq!(entries[0].turns[1].speaker, "B");
+    assert_eq!(fs::read_to_string(path)?, corrected);
+    assert_eq!(fs::read_dir(s.export)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn custom_template_matches_saved_note() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, mut e) = fixture(root)?;
+    s.link = true;
+    s.template = "{{title}}\n{{date}} {{time}} | {{duration}}\n{{location}} | {{participants}}\n{{language}} | {{model}} | {{source}}\n{{audio}}\n{{tags}}\n{{bookmarks}}\n{{transcript}}".into();
+    e.tags = "일정: #1\n'다음 주'".into();
+    e.place = "회의실: A & B".into();
+    e.turns[1].text = "Last\n{{location}}".into();
+    let preview = render(&e, &s.template, s.link)?;
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    assert_eq!(
+        preview,
+        fs::read_to_string(&e.receipt.as_ref().unwrap().path)?
+    );
+    let (_, body) = preview.split_once("\n---\n\n").unwrap();
+    let link = url::Url::from_file_path(&e.audio).unwrap();
+    assert_eq!(
+        body,
+        format!(
+            "{}\n2026-12-12 23:59:59 +09:00 | 00:00:03\n회의실: A & B | A\nko | {} | Microphone\n[Audio](<{link}>)\n{}\n- [00:00:01] Note\n- [00:00:01] **A** First\n- [00:00:02] **A** Last\n{{{{location}}}}\n",
+            e.topic,
+            e.model.name(),
+            e.tags
+        )
+    );
+    assert!(!render(&e, &s.template, false)?.contains("file://"));
+    e.expired = true;
+    assert!(!render(&e, &s.template, true)?.contains("file://"));
+    Ok(())
+}
+
+#[test]
+fn undated_import_keeps_recording_time_blank() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, e) = fixture(root)?;
+    s.template = "Date [{{date}}] Time [{{time}}]\n{{transcript}}".into();
+    let mut imported = Entry::import(&s, e.audio, None)?;
+    imported.turns = e.turns;
+    publish(root, &mut imported, &s, Choice::Auto, NOW)?;
+    let note = fs::read_to_string(imported.receipt.unwrap().path)?;
+    let (header, body) = note.split_once("\n---\n\n").unwrap();
+    let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(header)?;
+    assert!(doc.get("recorded").is_none());
+    assert_eq!(doc["imported"], imported.imported.unwrap().to_rfc3339());
+    assert!(body.starts_with("Date [] Time []\n"));
+    Ok(())
+}
+
+#[test]
+fn moved_vault_offers_copy_in_new_destination() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, mut e) = fixture(root)?;
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let old = e.receipt.clone().unwrap();
+    let moved = root.join("Moved");
+    fs::rename(&s.export, &moved)?;
+    s.export = root.join("New");
+    fs::create_dir(&s.export)?;
+    e.turns[0].text = "Revised".into();
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    assert_eq!(e.phase, Phase::Conflict);
+    publish(root, &mut e, &s, Choice::Copy, NOW)?;
+    assert!(e.receipt.unwrap().path.starts_with(&s.export));
+    assert_eq!(
+        external(&moved.join(old.path.file_name().unwrap()))?,
+        Some(old.hash)
+    );
+    Ok(())
+}
+
+#[test]
+fn export_permission_loss_and_retry() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, mut e) = fixture(root)?;
+    let original = fs::read(&e.audio)?;
+    let permissions = fs::metadata(&s.export)?.permissions();
+    fs::set_permissions(&s.export, fs::Permissions::from_mode(0o500))?;
+    let failed = publish(root, &mut e, &s, Choice::Auto, NOW);
+    fs::set_permissions(&s.export, permissions)?;
+    assert!(failed.is_err() && e.receipt.is_none() && e.completed.is_none());
+    e.phase = Phase::Failed;
+    e.save(root)?;
+    let mut restored = load(root)?.1.remove(0);
+    publish(root, &mut restored, &s, Choice::Auto, NOW)?;
+    assert_eq!(restored.phase, Phase::Complete);
+    assert_eq!(fs::read_dir(&s.export)?.count(), 1);
+    assert_eq!(fs::read(&restored.audio)?, original);
+    Ok(())
+}

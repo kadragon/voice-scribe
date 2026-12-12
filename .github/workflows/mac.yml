@@ -1,0 +1,89 @@
+name: macOS
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild test -scheme VoiceScribe -destination 'platform=macOS'
+      - run: cargo fmt --check
+      - run: bash scripts/cargo.sh test --locked
+      - run: git diff --check
+  package:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/engine.sh
+      - name: Prepare optional Developer ID and notarization
+        env:
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ vars.APPLE_SIGN_IDENTITY }}
+          API_KEY: ${{ secrets.NOTARY_KEY_BASE64 }}
+          KEY_ID: ${{ vars.NOTARY_KEY_ID }}
+          ISSUER: ${{ vars.NOTARY_ISSUER }}
+        run: |
+          if [[ -z "$CERTIFICATE" ]]; then
+            test -z "$API_KEY" && test -z "$IDENTITY" || exit 1
+            exit 0
+          fi
+          test -n "$IDENTITY" && test "$IDENTITY" != "-" || exit 1
+          umask 077
+          keychain="$RUNNER_TEMP/build.keychain-db"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          trap 'rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/key.p8"' EXIT
+          echo "$CERTIFICATE" | base64 -D > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          if [[ -n "$API_KEY" ]]; then
+            test -n "$KEY_ID" && test -n "$ISSUER" || exit 1
+            echo "$API_KEY" | base64 -D > "$RUNNER_TEMP/key.p8"
+            xcrun notarytool store-credentials release --key "$RUNNER_TEMP/key.p8" --key-id "$KEY_ID" --issuer "$ISSUER"
+            echo 'NOTARY_PROFILE=release' >> "$GITHUB_ENV"
+          fi
+      - name: Package and test signed updates with a disposable key
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: |
+          bash scripts/package.sh
+          bash scripts/test-update.sh dist/*.dmg
+      - name: Sign and verify release feed and DMG
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          test -n "$SPARKLE_PRIVATE_KEY"
+          printf '%s\n' "$SPARKLE_PRIVATE_KEY" | env -u SPARKLE_PRIVATE_KEY bash scripts/test-update.sh dist/*.dmg --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceScribe
+          path: dist/*.dmg
+      - name: Publish signed update
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status="Ad hoc signed. Not notarized."
+          if [[ -n "$SIGN_IDENTITY" ]]; then status="Developer ID signed. Not notarized."; fi
+          if [[ -n "$NOTARY_PROFILE" ]]; then status="Developer ID signed and notarized."; fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --notes "$status" dist/*.dmg dist/appcast.xml

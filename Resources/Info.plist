@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>VoiceScribe</string>
+	<key>CFBundleIconFile</key>
+	<string>VoiceScribe.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.kadragon.VoiceScribe</string>
+	<key>CFBundleName</key>
+	<string>Voice Scribe</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>10000</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Record system audio for local meeting notes.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Suggest a place once at recording start when enabled.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Suggest a place once at recording start when enabled.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Record your microphone for local transcription.</string>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/kadragon/voice-scribe/releases/latest/download/appcast.xml</string>
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
+</dict>
+</plist>
