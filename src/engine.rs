@@ -1,0 +1,310 @@
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+use transcribe_cpp::{RunOptions, Session, TimestampKind};
+
+pub const RATE: usize = 16000;
+pub const WINDOW: usize = RATE * 26;
+const OVERLAP: usize = RATE * 2;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Model {
+    #[default]
+    Cohere,
+    Small,
+    Base,
+}
+impl Model {
+    pub const ALL: [Self; 3] = [Self::Cohere, Self::Small, Self::Base];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cohere => "Cohere Transcribe 2 · 2B Q4_K_M",
+            Self::Small => "Whisper Small",
+            Self::Base => "Whisper Base",
+        }
+    }
+    pub fn info(self) -> &'static str {
+        match self {
+            Self::Cohere => "1.40 GB · ~4 GB RAM · Apache-2.0",
+            Self::Small => "488 MB · ~2 GB RAM · MIT",
+            Self::Base => "148 MB · ~1 GB RAM · MIT",
+        }
+    }
+    pub fn revision(self) -> &'static str {
+        match self {
+            Self::Cohere => "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
+            Self::Small => "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+            Self::Base => "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+        }
+    }
+    pub fn path(self, root: &Path) -> PathBuf {
+        root.join(match self {
+            Self::Cohere => "cohere.bin",
+            Self::Small => "small.bin",
+            Self::Base => "base.bin",
+        })
+    }
+    pub fn verify(self, path: &Path) -> Result<()> {
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut File::open(path)?, &mut hasher)?;
+        ensure!(
+            format!("{:x}", hasher.finalize()) == self.revision(),
+            "Checksum mismatch"
+        );
+        Ok(())
+    }
+    pub fn install(self, root: &Path, progress: impl FnMut(u64)) -> Result<()> {
+        let url = match self {
+            Self::Cohere => {
+                "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q4_K_M.gguf"
+            }
+            Self::Small => {
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"
+            }
+            Self::Base => "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+        };
+        let temp = download(root, url, progress)?;
+        self.verify(temp.path())?;
+        temp.persist_noclobber(self.path(root))?;
+        Ok(())
+    }
+}
+
+pub(crate) fn download(
+    root: &Path,
+    url: &str,
+    mut progress: impl FnMut(u64),
+) -> Result<tempfile::NamedTempFile> {
+    let mut temp = tempfile::NamedTempFile::new_in(root)?;
+    let mut response = ureq::get(url).call()?;
+    let mut reader = response.body_mut().as_reader();
+    let mut received = 0;
+    loop {
+        let n = std::io::copy(&mut reader.by_ref().take(1_000_000), &mut temp)?;
+        if n == 0 {
+            break;
+        }
+        received += n;
+        progress(received);
+    }
+    Ok(temp)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Turn {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+    pub speaker: String,
+}
+
+pub struct Engine {
+    pub model: Model,
+    weights: PathBuf,
+    session: Option<Session>,
+}
+
+impl Engine {
+    pub fn load(model: Model, root: &Path) -> Result<Self> {
+        let weights = model.path(root);
+        model.verify(&weights)?;
+        let session = if model == Model::Cohere {
+            transcribe_cpp::disable_logging();
+            Some(transcribe_cpp::Model::load(&weights)?.session()?)
+        } else {
+            None
+        };
+        Ok(Self {
+            model,
+            weights,
+            session,
+        })
+    }
+    pub fn recognize(&mut self, samples: &[i16], language: &str, hints: &str) -> Result<Vec<Turn>> {
+        if !samples.iter().any(|s| s.unsigned_abs() > 100) {
+            return Ok(vec![]);
+        }
+        let turn = |start: i64, end: i64, text: String| Turn {
+            start: start.max(0) as usize * 16,
+            end: end.max(0) as usize * 16,
+            text: text.trim().to_owned(),
+            speaker: String::new(),
+        };
+        if let Some(session) = &mut self.session {
+            let pcm = samples
+                .iter()
+                .map(|s| *s as f32 / 32768.)
+                .collect::<Vec<_>>();
+            let options = RunOptions {
+                language: (language != "auto").then(|| language.into()),
+                timestamps: TimestampKind::Word,
+                ..Default::default()
+            };
+            let result = session.run(&pcm, &options)?;
+            ensure!(
+                result.text.is_empty() || !result.words.is_empty(),
+                "Missing timestamps"
+            );
+            return Ok(result
+                .words
+                .into_iter()
+                .map(|w| turn(w.t0_ms, w.t1_ms, w.text))
+                .collect());
+        }
+        let dir = tempfile::tempdir()?;
+        let wav = dir.path().join("chunk.wav");
+        wave(&wav, samples.iter().copied())?;
+        let exe = std::env::current_exe()?;
+        let mut cli = exe.parent().unwrap().join("../Helpers/whisper-cli");
+        if cfg!(debug_assertions) && !cli.exists() {
+            cli = ".build/engine/bin/whisper-cli".into();
+        }
+        let mut command = Command::new(cli);
+        command
+            .arg("-m")
+            .arg(&self.weights)
+            .arg("-f")
+            .arg(&wav)
+            .args(["-l", language, "-oj", "-ml", "1", "-sow", "-t", "3", "-np"]);
+        if !hints.is_empty() {
+            command
+                .arg("--prompt")
+                .arg(hints.chars().take(500).collect::<String>());
+        }
+        ensure!(
+            command
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?
+                .success(),
+            "Local inference failed"
+        );
+        #[derive(Deserialize)]
+        struct Offsets {
+            from: i64,
+            to: i64,
+        }
+        #[derive(Deserialize)]
+        struct Line {
+            offsets: Offsets,
+            text: String,
+        }
+        #[derive(Deserialize)]
+        struct Output {
+            transcription: Vec<Line>,
+        }
+        let output: Output = serde_json::from_reader(File::open(wav.with_extension("wav.json"))?)?;
+        Ok(output
+            .transcription
+            .into_iter()
+            .map(|l| turn(l.offsets.from, l.offsets.to, l.text))
+            .filter(|w| !w.text.is_empty() && !w.text.starts_with(['[', '(']))
+            .collect())
+    }
+}
+
+pub fn wave(path: &Path, samples: impl Iterator<Item = i16>) -> Result<()> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: RATE as u32,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec)?;
+    for sample in samples {
+        writer.write_sample(sample)?;
+    }
+    writer.finalize()?;
+    Ok(())
+}
+pub fn read_pcm(path: &Path, start: usize, end: usize) -> Result<Vec<i16>> {
+    let mut f = File::open(path)?;
+    f.seek(SeekFrom::Start(start as u64 * 2))?;
+    let mut bytes = vec![0; end.saturating_sub(start) * 2];
+    f.read_exact(&mut bytes)?;
+    Ok(bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect())
+}
+
+// Sample indices are always playable time. Prefer cuts in pauses. When speech
+// crosses a cut, both windows see it but only one owns each word midpoint.
+pub fn chunk(
+    path: &Path,
+    start: usize,
+    finalized: bool,
+    recognize: impl FnOnce(&[i16]) -> Result<Vec<Turn>>,
+) -> Result<Option<(usize, Vec<Turn>)>> {
+    let duration = path.metadata()?.len() as usize / 2;
+    if start >= duration || (!finalized && duration < start + WINDOW + OVERLAP) {
+        return Ok(None);
+    }
+    let base = start.saturating_sub(OVERLAP);
+    let mut lo = base;
+    let mut hi = duration.min(start + WINDOW + OVERLAP);
+    let mut end = if hi == duration && finalized {
+        duration
+    } else {
+        start + WINDOW
+    };
+    let data = read_pcm(path, base, hi)?;
+    let voiced: Vec<_> = data
+        .chunks(320)
+        .enumerate()
+        .filter(|(_, s)| s.iter().any(|i| i.unsigned_abs() > 100))
+        .map(|(i, _)| base + i * 320)
+        .collect();
+    let Some(&first) = voiced.iter().find(|&&t| t >= start) else {
+        return Ok(Some((end, vec![])));
+    };
+    if end < duration {
+        let mut prev = start;
+        for t in voiced.iter().copied().chain([hi]) {
+            if t >= prev + 5120 && prev <= start + WINDOW && t > start + 8 * RATE {
+                let cut = (start + WINDOW).min((prev + t) / 2);
+                if cut > prev + 1600 {
+                    end = cut;
+                    hi = cut;
+                }
+            }
+            prev = t;
+        }
+    }
+    if first >= start + 1600 || !voiced.iter().any(|&t| t < start && t + 1600 > start) {
+        lo = start.max(first.saturating_sub(2400));
+    }
+    if let Some(&last) = voiced.iter().rev().find(|&&t| t < hi) {
+        hi = hi.min(last + 2880);
+    }
+    let mut turns: Vec<Turn> = vec![];
+    if hi > lo {
+        for mut w in recognize(&data[lo - base..hi - base])? {
+            w.start += lo;
+            w.end += lo;
+            if !(start..end).contains(&((w.start + w.end) / 2)) || w.text.is_empty() {
+                continue;
+            }
+            w.start = w.start.max(start);
+            w.end = w.end.min(duration);
+            if let Some(last) = turns
+                .last_mut()
+                .filter(|last| w.start < last.end + 10400 && w.end < last.start + 6 * RATE)
+            {
+                last.text.push(' ');
+                last.text.push_str(&w.text);
+                last.end = last.end.max(w.end);
+            } else {
+                turns.push(w);
+            }
+        }
+    }
+    Ok(Some((end, turns)))
+}

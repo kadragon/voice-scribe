@@ -1,0 +1,238 @@
+use crate::library::{Entry, Phase, Settings, clock};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+pub const DEFAULT: &str = "# {{title}}\n\n{{date}} {{time}} · {{duration}} · {{source}}\n{{location}}\n{{audio}}\n\n{{bookmarks}}\n\n## Transcript\n\n{{transcript}}";
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Receipt {
+    pub path: PathBuf,
+    pub hash: String,
+}
+pub enum Choice {
+    Auto,
+    Copy,
+    Overwrite(String),
+    Cancel,
+}
+fn hash(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+pub fn external(path: &Path) -> Result<Option<String>> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    ensure!(path.symlink_metadata()?.is_file(), "Not a regular note");
+    Ok(Some(hash(&fs::read(path)?)))
+}
+
+pub fn render(e: &Entry, template: &str, link: bool) -> Result<String> {
+    let title = e.title();
+    let names = e
+        .turns
+        .iter()
+        .filter(|t| !t.speaker.is_empty())
+        .map(|t| t.speaker.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut fields = BTreeMap::from([
+        ("id", e.id.to_string()),
+        ("title", title),
+        ("source", format!("{:?}", e.source)),
+        ("duration", clock(e.frames)),
+        ("model", e.model.name().to_string()),
+        ("revision", e.revision.clone()),
+        ("language", e.language.clone()),
+    ]);
+    if e.known_date {
+        fields.insert("recorded", e.start.to_rfc3339());
+    }
+    if let Some(d) = e.imported {
+        fields.insert("imported", d.to_rfc3339());
+    }
+    for (k, v) in [
+        ("participants", names),
+        ("location", e.place.clone()),
+        ("tags", e.tags.clone()),
+    ] {
+        if !v.is_empty() {
+            fields.insert(k, v);
+        }
+    }
+    let yaml = serde_yaml_ng::to_string(&fields)?;
+    ensure!(
+        template.contains("{{transcript}}") && !template.trim_start().starts_with("---"),
+        "Keep the transcript slot. Front matter is generated automatically."
+    );
+    if e.known_date {
+        fields.insert("date", e.start.format("%Y-%m-%d").to_string());
+        fields.insert("time", e.start.format("%H:%M:%S %:z").to_string());
+    }
+    for key in ["participants", "location", "tags", "date", "time"] {
+        fields.entry(key).or_default();
+    }
+    fields.insert(
+        "audio",
+        if link && !e.expired {
+            format!(
+                "[Audio](<{}>)",
+                url::Url::from_file_path(&e.audio)
+                    .map_err(|_| anyhow::anyhow!("Invalid audio path"))?
+            )
+        } else {
+            String::new()
+        },
+    );
+    fields.insert(
+        "bookmarks",
+        e.marks
+            .iter()
+            .map(|(at, text)| format!("- [{}] {text}", clock(*at)))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    fields.insert(
+        "transcript",
+        e.turns
+            .iter()
+            .map(|t| format!("- [{}] **{}** {}", clock(t.start), t.speaker, t.text))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let mut out = format!("---\n{yaml}---\n\n");
+    let undated;
+    let mut rest = if !e.known_date && template == DEFAULT {
+        undated = DEFAULT.replace("{{date}} {{time}} · ", "");
+        undated.as_str()
+    } else {
+        template
+    };
+    while let Some((prefix, tail)) = rest.split_once("{{") {
+        ensure!(!prefix.contains("}}"), "Unmatched delimiter");
+        let (key, after) = tail
+            .split_once("}}")
+            .ok_or_else(|| anyhow::anyhow!("Unclosed slot"))?;
+        out.push_str(prefix);
+        out.push_str(
+            fields
+                .get(key)
+                .ok_or_else(|| anyhow::anyhow!("Unknown template slot"))?,
+        );
+        rest = after;
+    }
+    ensure!(!rest.contains("}}"), "Unmatched delimiter");
+    out.push_str(rest);
+    out.push('\n');
+    Ok(out)
+}
+fn finish(root: &Path, e: &mut Entry, now: i64) -> Result<()> {
+    e.receipt = e.publishing.take();
+    e.completed.get_or_insert(now);
+    e.copy_pending = false;
+    if e.pending.is_some() {
+        e.phase = Phase::Failed;
+    } else {
+        e.error.clear();
+        e.phase = Phase::Complete;
+    }
+    e.save(root)
+}
+pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i64) -> Result<()> {
+    if matches!(choice, Choice::Cancel) {
+        return Ok(());
+    }
+    if matches!(choice, Choice::Copy) {
+        e.copy_pending = true;
+        e.phase = Phase::Exporting;
+        e.save(root)?;
+    }
+    if let Some(p) = &e.publishing {
+        // Older entries recorded only the destination of an interrupted copy.
+        if e.receipt.as_ref().is_some_and(|r| r.path != p.path) {
+            e.copy_pending = true;
+        }
+        if external(&p.path)?.as_ref() == Some(&p.hash) {
+            return finish(root, e, now);
+        }
+        if e.receipt.is_none() && p.path.try_exists()? {
+            e.receipt = Some(p.clone());
+        }
+        e.publishing = None;
+    }
+    let note = render(e, &s.template, s.link)?;
+    let digest = hash(note.as_bytes());
+    let old = e.receipt.clone().filter(|_| !e.copy_pending);
+    if let Some(receipt) = &old
+        && !receipt.path.try_exists()?
+    {
+        e.phase = Phase::Conflict;
+        return e.save(root);
+    }
+    let folder = old
+        .as_ref()
+        .and_then(|r| r.path.parent())
+        .unwrap_or(&s.export);
+    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+    temp.write_all(note.as_bytes())?;
+    temp.as_file().sync_all()?;
+    e.phase = Phase::Exporting;
+    if let Some(r) = old {
+        let expected = match choice {
+            Choice::Overwrite(d) => d,
+            _ => r.hash,
+        };
+        e.publishing = Some(Receipt {
+            path: r.path.clone(),
+            hash: digest,
+        });
+        e.save(root)?;
+        if external(&r.path)?.as_ref() != Some(&expected) {
+            e.phase = Phase::Conflict;
+            e.publishing = None;
+            return e.save(root);
+        }
+        temp.persist(r.path)?;
+    } else {
+        let clean = e
+            .title()
+            .replace(|c: char| c.is_control() || "/:\\*?\"<>|".contains(c), "-");
+        let mut stem = clean.trim_matches([' ', '.']).to_string();
+        while stem.len() > 180 {
+            stem.pop();
+        }
+        if stem.is_empty() {
+            stem = e.id.to_string();
+        }
+        for n in 1.. {
+            let path = folder.join(if n == 1 {
+                format!("{stem}.md")
+            } else {
+                format!("{stem} ({n}).md")
+            });
+            if path.try_exists()? {
+                continue;
+            }
+            e.publishing = Some(Receipt {
+                path: path.clone(),
+                hash: digest.clone(),
+            });
+            e.save(root)?;
+            match temp.persist_noclobber(path) {
+                Ok(_) => break,
+                Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    temp = err.file;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+    }
+    finish(root, e, now)
+}
