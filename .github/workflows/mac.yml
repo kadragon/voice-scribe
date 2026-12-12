@@ -78,17 +78,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Cache Rust test dependencies
-        id: rust-cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: test-${{ hashFiles('scripts/cargo.sh') }}
           env-vars: CARGO CC CFLAGS CXX CMAKE RUST ImageVersion
           cache-bin: false
       - run: cargo fmt --check
-      - name: Run Rust tests
-        env:
-          CARGO_NET_OFFLINE: ${{ steps.rust-cache.outputs.cache-hit == 'true' }}
-        run: bash scripts/cargo.sh test --locked
+      - run: bash scripts/cargo.sh test --locked
   test:
     needs: [changes, swift, rust]
     if: always()
