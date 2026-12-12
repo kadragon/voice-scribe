@@ -29,6 +29,12 @@ A second isolated home exercised the actual download UI. The app downloaded Whis
 
 After restarting with a deliberately corrupted test copy of Base, re-transcription failed its checksum and retained the old turns and the exact note digest. Restoring the original model and retrying succeeded. An English text correction and speaker name edit updated the existing file and survived restart and search. The automation tool could not reliably enter Korean in the editor. The updated download code installed WeSpeaker, selecting a turn opened enrollment with Save disabled and cancellation left an empty profile list.
 
+## Manual replacement from public 1.0.0
+
+The macOS package job runs `bash scripts/test-install.sh dist/*.dmg` on a fresh hosted runner before publication. It checks the public DMG against the SHA-256 published with 1.0.0, copies the app into an empty temporary Applications directory, then replaces the entire bundle with the candidate. Each copy must match its mounted source, including file contents and symlinks. After ejecting each image, the test checks the installed signature, executable and bundle identifier.
+
+Public 1.0.0 is ad hoc signed, unnotarized and lacks a Sparkle public key. Its first replacement requires a manual download. Both images can have build number 10000. This checks file installation and replacement only. It does not launch the app, exercise Gatekeeper on a clean Mac or prove an automatic version upgrade. The disposable-key test below is separate from production signing.
+
 ## Isolated Sparkle upgrade
 
 Two local builds with different executables were copied to a temporary workspace. Only the test copies used an isolated bundle identifier, a disposable Ed25519 key and a loopback feed. The earlier executable was labeled 1.0.0-beta (9999) for the test. The later image was labeled 1.0.0 (10000). Sparkle fetched the signed appcast and DMG, offered the update, installed it, relaunched and reported that the app was up to date on the next check. The executable SHA-256 after relaunch matched the target copy. The test server was stopped and the temporary private key removed. This validates the updater path between local candidates, including a run after the shortcut changes. The distributed local DMG contains no public update key.

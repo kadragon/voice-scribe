@@ -173,6 +173,8 @@ jobs:
         run: |
           bash scripts/package.sh
           bash scripts/test-update.sh dist/*.dmg
+      - name: Install public 1.0.0 and replace it with the candidate
+        run: bash scripts/test-install.sh dist/*.dmg
       - name: Sign and verify release feed and DMG
         if: startsWith(github.ref, 'refs/tags/v')
         env:
