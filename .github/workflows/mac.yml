@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   changes:
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     outputs:
       docs-only: ${{ steps.diff.outputs.docs-only }}
     steps:
@@ -88,7 +88,7 @@ jobs:
   test:
     needs: [changes, swift, rust]
     if: always()
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     steps:
       - name: Verify required checks
         env:
