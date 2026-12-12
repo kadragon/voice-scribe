@@ -53,14 +53,33 @@ use egui_phosphor::regular as icon;
 const GREEN: Color32 = Color32::from_rgb(0, 103, 207);
 const RED: Color32 = Color32::from_rgb(206, 48, 59);
 
-fn settings() -> [(&'static str, &'static str); 5] {
-    [
-        (icon::SLIDERS, tr("General", "일반")),
-        (icon::HARD_DRIVE, tr("Storage", "저장 공간")),
-        (icon::TRANSLATE, tr("Language & Places", "언어 및 장소")),
-        (icon::USERS, tr("Speakers", "화자")),
-        (icon::FILE_TEXT, "Markdown"),
-    ]
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum SettingsTab {
+    General,
+    Storage,
+    LanguageAndPlaces,
+    Speakers,
+    Markdown,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Storage,
+        Self::LanguageAndPlaces,
+        Self::Speakers,
+        Self::Markdown,
+    ];
+
+    fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Self::General => (icon::SLIDERS, tr("General", "일반")),
+            Self::Storage => (icon::HARD_DRIVE, tr("Storage", "저장 공간")),
+            Self::LanguageAndPlaces => (icon::TRANSLATE, tr("Language & Places", "언어 및 장소")),
+            Self::Speakers => (icon::USERS, tr("Speakers", "화자")),
+            Self::Markdown => (icon::FILE_TEXT, "Markdown"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,7 +301,7 @@ pub struct Screen {
     focus_search: bool,
     pub mark: String,
     pub voice: Option<Vec<f32>>,
-    tab: usize,
+    tab: SettingsTab,
     filter: LibraryFilter,
     query: String,
     days: i64,
@@ -313,7 +332,7 @@ impl Screen {
             focus_search: false,
             mark: String::new(),
             voice: None,
-            tab: 0,
+            tab: SettingsTab::General,
             filter: LibraryFilter::All,
             query: String::new(),
             days: s.days,
@@ -325,6 +344,11 @@ impl Screen {
             conflict: None,
             sample: example,
         }
+    }
+
+    fn open_settings(&mut self, tab: SettingsTab) {
+        self.settings = true;
+        self.tab = tab;
     }
 }
 impl App {
@@ -391,15 +415,15 @@ impl App {
                 }
                 ui.add_space(16.);
                 muted(ui, tr("   Settings", "   설정"));
-                for (n, (symbol, name)) in settings().iter().enumerate() {
+                for tab in SettingsTab::ALL {
+                    let (symbol, name) = tab.label();
                     if nav(
                         ui,
-                        self.screen.settings && self.screen.tab == n,
+                        self.screen.settings && self.screen.tab == tab,
                         symbol,
                         name,
                     ) {
-                        self.screen.settings = true;
-                        self.screen.tab = n;
+                        self.screen.open_settings(tab);
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
@@ -432,7 +456,7 @@ impl App {
                         self.screen.hide_sidebar = !self.screen.hide_sidebar;
                     }
                     let title = if self.screen.settings {
-                        settings()[self.screen.tab].1
+                        self.screen.tab.label().1
                     } else {
                         self.screen.filter.label().1
                     };
@@ -645,8 +669,7 @@ impl App {
     pub fn view(&mut self, ctx: &egui::Context) {
         let before = serde_json::to_vec(&self.settings).ok();
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
-            self.screen.settings = true;
-            self.screen.tab = 0;
+            self.screen.open_settings(SettingsTab::General);
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             self.import_file();
@@ -702,8 +725,7 @@ impl App {
                                     self.import_file();
                                 }
                                 if ui.link(tr("Model and folder settings", "모델 및 폴더 설정")).clicked() {
-                                    self.screen.settings = true;
-                                    self.screen.tab = 0;
+                                    self.screen.open_settings(SettingsTab::General);
                                 }
                             });
                         }
@@ -754,7 +776,7 @@ impl App {
 
     fn settings_view(&mut self, ui: &mut Ui) {
         match self.screen.tab {
-            0 => {
+            SettingsTab::General => {
                 heading(ui, tr("Menu language", "메뉴 언어"));
                 group(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -919,7 +941,7 @@ impl App {
                     ),
                 );
             }
-            1 => {
+            SettingsTab::Storage => {
                 heading(ui, tr("Managed audio", "녹음 보관"));
                 ui.label(format!(
                     "{:.1} MB {}",
@@ -970,9 +992,9 @@ impl App {
                     self.expire();
                 }
             }
-            2 => self.context(ui),
-            3 => self.speakers(ui),
-            _ => {
+            SettingsTab::LanguageAndPlaces => self.context(ui),
+            SettingsTab::Speakers => self.speakers(ui),
+            SettingsTab::Markdown => {
                 heading(ui, tr("Markdown template", "Markdown 서식"));
                 muted(
                     ui,
@@ -1542,8 +1564,7 @@ impl App {
         }
         if let Some(range) = enroll {
             let path = e.audio.clone();
-            self.screen.tab = 3;
-            self.screen.settings = true;
+            self.screen.open_settings(SettingsTab::Speakers);
             self.screen.consent = false;
             self.screen.voice = None;
             self.submit(Job::Voice(path, Some(range)));
