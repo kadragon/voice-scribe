@@ -10,7 +10,7 @@ use global_hotkey::{
 };
 use i18n::tr;
 use jobs::{Event, Job, Jobs};
-use platform::{Platform, Status};
+use platform::{Command, Platform, Status};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -97,7 +97,7 @@ fn main() -> Result<()> {
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
             ui::style(ctx);
-            platform.send(9);
+            platform.dispatch(Command::InitializeUpdater);
             let jobs = Jobs::new(root.clone(), platform.clone());
             let (tx, commands) = mpsc::channel();
             let tray = TrayIconBuilder::new()
@@ -206,7 +206,7 @@ impl App {
             )
             .into();
             if self.active == Some(self.entries[i].id) {
-                self.platform.send(3);
+                self.platform.dispatch(Command::StopRecording);
             }
         }
     }
@@ -240,7 +240,7 @@ impl App {
     fn toggle(&mut self) -> Result<()> {
         if self.active.is_some() {
             if self.status.state == "recording" {
-                self.platform.send(3);
+                self.platform.dispatch(Command::StopRecording);
             }
             return Ok(());
         }
@@ -252,11 +252,11 @@ impl App {
         self.active = Some(id);
         self.paused = false;
         self.place_checked = false;
-        self.platform.call(
-            self.settings.input as i32,
-            &path,
-            self.settings.locate as u8 as f64,
-        );
+        self.platform.dispatch(Command::StartRecording {
+            input: self.settings.input,
+            path: &path,
+            locate: self.settings.locate,
+        });
         Ok(())
     }
     fn mark(&mut self) {
@@ -465,7 +465,7 @@ impl App {
                 }
                 self.active = None;
                 self.tray.set_title(Some("◉"));
-                self.platform.send(11);
+                self.platform.dispatch(Command::ResetStatus);
                 self.persist(i);
             }
         } else if matches!(self.status.state.as_str(), "denied" | "playback" | "login") {
@@ -484,7 +484,7 @@ impl App {
                 ),
             }
             .into();
-            self.platform.send(11);
+            self.platform.dispatch(Command::ResetStatus);
         }
         while let Ok(event) = self.jobs.rx.try_recv() {
             self.event(event);

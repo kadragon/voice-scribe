@@ -4,6 +4,7 @@ use std::{
     ffi::{CString, c_char},
     path::{Path, PathBuf},
 };
+use voice_scribe::{engine::RATE, library::Input};
 
 #[derive(Default, Deserialize, Clone)]
 pub struct Location {
@@ -41,6 +42,26 @@ type Action = unsafe extern "C" fn(i32, *const c_char, f64);
 type Poll = unsafe extern "C" fn(*mut u8, usize) -> usize;
 type Decode = unsafe extern "C" fn(*const c_char, *const c_char) -> f64;
 
+pub enum Command<'a> {
+    StartRecording {
+        input: Input,
+        path: &'a Path,
+        locate: bool,
+    },
+    StopRecording,
+    SetPaused(bool),
+    Play {
+        path: &'a Path,
+        start_frame: usize,
+    },
+    StopPlayback,
+    RequestMicrophoneAccess,
+    SetLaunchAtLogin(bool),
+    InitializeUpdater,
+    CheckForUpdates,
+    ResetStatus,
+}
+
 pub struct Platform {
     action: Action,
     poll: Poll,
@@ -68,12 +89,34 @@ impl Platform {
             })
         }
     }
-    pub fn call(&self, code: i32, path: &Path, value: f64) {
+    pub fn dispatch(&self, command: Command<'_>) {
+        let unused = Path::new("/");
+        let (code, path, value) = match command {
+            Command::StartRecording {
+                input,
+                path,
+                locate,
+            } => {
+                let code = match input {
+                    Input::Microphone => 0,
+                    Input::System => 1,
+                    Input::Both => 2,
+                    Input::Import => 3, // Preserve the payload for existing settings.
+                };
+                (code, path, f64::from(u8::from(locate)))
+            }
+            Command::StopRecording => (3, unused, 0.),
+            Command::SetPaused(paused) => (4, unused, f64::from(u8::from(paused))),
+            Command::Play { path, start_frame } => (5, path, start_frame as f64 / RATE as f64),
+            Command::StopPlayback => (6, unused, 0.),
+            Command::RequestMicrophoneAccess => (7, unused, 0.),
+            Command::SetLaunchAtLogin(enabled) => (8, unused, f64::from(u8::from(enabled))),
+            Command::InitializeUpdater => (9, unused, 0.),
+            Command::CheckForUpdates => (10, unused, 0.),
+            Command::ResetStatus => (11, unused, 0.),
+        };
         let path = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
         unsafe { (self.action)(code, path.as_ptr(), value) }
-    }
-    pub fn send(&self, code: i32) {
-        self.call(code, Path::new("/"), 0.)
     }
     pub fn status(&self) -> Result<Status> {
         let mut buf = [0; 8192];
@@ -92,7 +135,86 @@ impl Platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{ffi::CStr, sync::Mutex};
     use voice_scribe::library::Place;
+
+    #[test]
+    fn native_action_payloads() {
+        static CALLS: Mutex<Vec<(i32, CString, f64)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn record(code: i32, path: *const c_char, value: f64) {
+            let path = unsafe { CStr::from_ptr(path) }.to_owned();
+            CALLS.lock().unwrap().push((code, path, value));
+        }
+        unsafe extern "C" fn poll(_: *mut u8, _: usize) -> usize {
+            0
+        }
+        unsafe extern "C" fn decode(_: *const c_char, _: *const c_char) -> f64 {
+            0.
+        }
+        let platform = Platform {
+            action: record,
+            poll,
+            decode,
+            _library: libloading::os::unix::Library::this().into(),
+        };
+        let journal = Path::new("/recordings/녹음.pcm");
+        let audio = Path::new("/recordings/녹음.wav");
+        for input in [Input::Microphone, Input::System, Input::Both, Input::Import] {
+            platform.dispatch(Command::StartRecording {
+                input,
+                path: journal,
+                locate: true,
+            });
+        }
+        platform.dispatch(Command::StartRecording {
+            input: Input::Microphone,
+            path: journal,
+            locate: false,
+        });
+        platform.dispatch(Command::StopRecording);
+        for enabled in [true, false] {
+            platform.dispatch(Command::SetPaused(enabled));
+            platform.dispatch(Command::SetLaunchAtLogin(enabled));
+        }
+        platform.dispatch(Command::Play {
+            path: audio,
+            start_frame: RATE / 2,
+        });
+        platform.dispatch(Command::StopPlayback);
+        platform.dispatch(Command::RequestMicrophoneAccess);
+        platform.dispatch(Command::InitializeUpdater);
+        platform.dispatch(Command::CheckForUpdates);
+        platform.dispatch(Command::ResetStatus);
+
+        let expected = [
+            (0, "/recordings/녹음.pcm", 1.),
+            (1, "/recordings/녹음.pcm", 1.),
+            (2, "/recordings/녹음.pcm", 1.),
+            (3, "/recordings/녹음.pcm", 1.),
+            (0, "/recordings/녹음.pcm", 0.),
+            (3, "/", 0.),
+            (4, "/", 1.),
+            (8, "/", 1.),
+            (4, "/", 0.),
+            (8, "/", 0.),
+            (5, "/recordings/녹음.wav", 0.5),
+            (6, "/", 0.),
+            (7, "/", 0.),
+            (9, "/", 0.),
+            (10, "/", 0.),
+            (11, "/", 0.),
+        ];
+        let calls = CALLS.lock().unwrap();
+        assert_eq!(calls.len(), expected.len());
+        for ((code, path, value), (expected_code, expected_path, expected_value)) in
+            calls.iter().zip(expected)
+        {
+            assert_eq!(
+                (*code, path.as_bytes(), *value),
+                (expected_code, expected_path.as_bytes(), expected_value)
+            );
+        }
+    }
 
     #[test]
     fn location_requires_one_unambiguous_alias() {
