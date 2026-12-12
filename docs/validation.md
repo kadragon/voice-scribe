@@ -17,6 +17,10 @@
 | v0.5 · library | Tests edited, moved and deleted real temporary notes. Cancel preserved edits, copy retained the source, stale overwrite prompted a conflict and confirmed overwrite succeeded. Reopening preserved search results, trash state and prior turns after simulated retry failure. | Playback controls, edits, retry and search were exercised in the app. Output fidelity, Korean IME entry and opening a note in Obsidian remain unverified. |
 | v1.0 · distribution | The local ad hoc build passed app signature checks, the packaging script’s path and file filters and disk image checksum verification. Sparkle verified a temporary-key signed feed and disk image and rejected modifications to both. | The isolated Sparkle upgrade passed. No public release, Developer ID signature, notarization, clean Mac or upgrade from a published release. The file filters are a limited privacy check. |
 
+## Review regressions
+
+The review suite checks that a failed re-transcription keeps its original audio even after exporting an edited prior result. Restarting a pending copy preserves the original note and any unrelated file at the intended path. Trashed queued entries can be restored. Recovery waits for unfinished live work on the same recording. The packaging check reads the signed app entitlements and requires microphone input on the app.
+
 ## Packaged app smoke test
 
 Mounted the verified DMG read-only, copied the app, verified its signature, and started it with an empty test home and network access denied. The initial UI was Korean. Selecting English changed navigation and settings immediately. On relaunch English persisted. A local copy of the verified model was supplied before relaunch, bypassing the download UI. Switching back to Korean and importing a 13-second synthetic WAV produced a note with ordered timestamps, the first and last phrases and Korean transcription language. Marking the item as a favorite, moving it to Trash, restoring it and opening Favorites preserved its text and favorite flag. This test did not use a fresh Mac or exercise Gatekeeper on a downloaded app.
@@ -27,7 +31,7 @@ After restarting with a deliberately corrupted test copy of Base, re-transcripti
 
 ## Isolated Sparkle upgrade
 
-Two local builds with different executables were copied to a temporary workspace. Only the test copies used an isolated bundle identifier, a disposable Ed25519 key and a loopback feed. The earlier executable was labeled 1.0.0-beta (9999) for the test. The later image was labeled 1.0.0 (10000). Sparkle fetched the signed appcast and DMG, offered the update, installed it, relaunched and reported that the app was up to date on the next check. The executable SHA-256 after relaunch matched the target copy. The test server was stopped and the temporary private key removed. This validates the updater path between local candidates, including a second run after the final shortcut changes. The distributed local DMG contains no public update key.
+Two local builds with different executables were copied to a temporary workspace. Only the test copies used an isolated bundle identifier, a disposable Ed25519 key and a loopback feed. The earlier executable was labeled 1.0.0-beta (9999) for the test. The later image was labeled 1.0.0 (10000). Sparkle fetched the signed appcast and DMG, offered the update, installed it, relaunched and reported that the app was up to date on the next check. The executable SHA-256 after relaunch matched the target copy. The test server was stopped and the temporary private key removed. This validates the updater path between local candidates, including a run after the shortcut changes. The distributed local DMG contains no public update key.
 
 ## Synthetic capture from the app
 

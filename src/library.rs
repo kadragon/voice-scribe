@@ -139,6 +139,8 @@ pub struct Entry {
     pub completed: Option<i64>,
     pub receipt: Option<Receipt>,
     pub publishing: Option<Receipt>,
+    #[serde(default)]
+    pub copy_pending: bool,
 }
 impl Entry {
     pub fn new(s: &Settings) -> Self {
@@ -173,6 +175,7 @@ impl Entry {
             completed: None,
             receipt: None,
             publishing: None,
+            copy_pending: false,
         }
     }
     pub fn import(s: &Settings, url: PathBuf, date: Option<DateTime<FixedOffset>>) -> Result<Self> {
@@ -229,6 +232,7 @@ impl Entry {
         matches!(days, 7 | 30 | 90)
             && self.source != Input::Import
             && self.phase == Phase::Complete
+            && self.pending.is_none()
             && !self.pin
             && self.receipt.is_some()
             && !self.turns.is_empty()

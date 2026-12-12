@@ -423,3 +423,82 @@ fn export_permission_loss_and_retry() -> Result<()> {
     assert_eq!(fs::read(&restored.audio)?, original);
     Ok(())
 }
+
+#[test]
+fn exporting_previous_result_preserves_failed_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, mut e) = fixture(root)?;
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let original = fs::read(&e.audio)?;
+    e.retry(s.model);
+    e.phase = Phase::Failed;
+    e.error = "Transcription failed".into();
+    e.turns[0].text = "Edited".into();
+    let at = NOW + 7 * 86400;
+    for choice in [Choice::Auto, Choice::Copy] {
+        publish(root, &mut e, &s, choice, at)?;
+        e = load(root)?.1.remove(0);
+        assert_eq!(e.phase, Phase::Failed);
+        assert_eq!(e.error, "Transcription failed");
+        assert_eq!(e.pending, Some(s.model));
+        assert!(fs::read_to_string(&e.receipt.as_ref().unwrap().path)?.contains("Edited"));
+        e.expire(7, at)?;
+        assert_eq!(fs::read(&e.audio)?, original);
+    }
+    e.phase = Phase::Complete;
+    assert!(!e.eligible(7, at));
+    Ok(())
+}
+
+#[test]
+fn retry_copy_after_destination_failure_preserves_original() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, mut e) = fixture(root)?;
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let old = e.receipt.clone().unwrap();
+    e.turns[0].text = "Revised".into();
+    s.export = root.join("Unavailable");
+    assert!(publish(root, &mut e, &s, Choice::Copy, NOW).is_err());
+    e = load(root)?.1.remove(0);
+    fs::create_dir(&s.export)?;
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    assert_eq!(external(&old.path)?, Some(old.hash));
+    let copy = e.receipt.clone().unwrap();
+    assert!(copy.path.starts_with(&s.export));
+    assert!(fs::read_to_string(&copy.path)?.contains("Revised"));
+    e.turns[0].text = "Updated".into();
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    assert!(fs::read_to_string(&copy.path)?.contains("Updated"));
+    Ok(())
+}
+
+#[test]
+fn interrupted_legacy_copy_preserves_concurrent_note() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, mut e) = fixture(root)?;
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let old = e.receipt.clone().unwrap();
+    e.topic = "Revised".into();
+    let path = s.export.join("Revised.md");
+    e.phase = Phase::Exporting;
+    e.publishing = Some(Receipt {
+        path: path.clone(),
+        hash: old.hash.clone(),
+    });
+    let mut legacy = serde_json::to_value(&e)?;
+    legacy.as_object_mut().unwrap().remove("copy_pending");
+    save(
+        &root.join("Entries").join(format!("{}.json", e.id)),
+        &legacy,
+    )?;
+    fs::write(&path, "concurrent")?;
+    e = load(root)?.1.remove(0);
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    assert_eq!(external(&old.path)?, Some(old.hash));
+    assert_eq!(fs::read_to_string(path)?, "concurrent");
+    assert!(fs::read_to_string(e.receipt.unwrap().path)?.contains("Revised"));
+    Ok(())
+}

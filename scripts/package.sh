@@ -52,16 +52,21 @@ if [[ "$identity" != "-" ]]; then
 fi
 codesign "${opts[@]}" "$bridge"
 codesign "${opts[@]}" "$contents/Helpers/whisper-cli"
-codesign "${opts[@]}" "$app"
+codesign "${opts[@]}" --entitlements Resources/VoiceScribe.entitlements "$app"
 codesign --verify --deep --strict "$app"
 if [[ "$identity" != "-" ]]; then
     codesign -dv --verbose=2 "$app" 2>&1 | grep '^Authority=Developer ID Application:'
 fi
 python3 - "$app" <<'PY'
 from pathlib import Path
+import plistlib
+import subprocess
 import sys
 
 app = Path(sys.argv[1])
+entitlements = subprocess.check_output(["codesign", "-d", "--entitlements", "-", "--xml", str(app)])
+if plistlib.loads(entitlements).get("com.apple.security.device.audio-input") is not True:
+    sys.exit("Missing audio input entitlement in signed app")
 private = (b"/Users/", b"/var/folders/", bytes(Path.home()) + b"/", bytes(Path.cwd()) + b"/")
 for path in app.rglob("*"):
     if not path.is_file():

@@ -48,7 +48,7 @@ else
         print(key.publicKey.rawRepresentation.base64EncodedString())
     ' "$dir/seed")
     plutil -replace SUPublicEDKey -string "$public" "$app/Contents/Info.plist"
-    codesign --force --sign - "$app"
+    codesign --force --sign - --preserve-metadata=entitlements "$app"
     hdiutil create -quiet -volname "Voice Scribe" -srcfolder "$dir/stage" -format UDZO "$archive"
 fi
 hdiutil detach -quiet "$dir/mount"

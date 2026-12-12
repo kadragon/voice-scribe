@@ -11,6 +11,29 @@ fn phase_label(phase: Phase) -> &'static str {
         Phase::Failed => tr("Failed", "실패"),
     }
 }
+#[derive(Debug, PartialEq)]
+enum EntryActions {
+    RestoreOnly,
+    Waiting,
+    Available,
+}
+
+fn entry_actions(e: &Entry, processing: Option<Uuid>) -> EntryActions {
+    if e.trash {
+        EntryActions::RestoreOnly
+    } else if processing == Some(e.id)
+        || matches!(
+            e.phase,
+            Phase::Processing | Phase::Queued | Phase::Exporting
+        )
+    {
+        // An interrupted recording can still receive progress from the last live chunk.
+        EntryActions::Waiting
+    } else {
+        EntryActions::Available
+    }
+}
+
 fn display_title(e: &Entry) -> String {
     if e.topic.trim().is_empty() {
         format!(
@@ -1308,18 +1331,25 @@ impl App {
             }
             return;
         }
-        if matches!(
-            e.phase,
-            Phase::Processing | Phase::Queued | Phase::Exporting
-        ) {
-            ui.spinner();
-            ui.label(format!(
-                "{} · {} {}",
-                phase_label(e.phase),
-                clock(e.progress),
-                tr("processed", "처리 완료")
-            ));
-            return;
+        match entry_actions(e, self.processing) {
+            EntryActions::RestoreOnly => {
+                if ui.button(tr("Restore", "복원")).clicked() {
+                    e.trash = false;
+                    self.persist(i);
+                }
+                return;
+            }
+            EntryActions::Available => {}
+            EntryActions::Waiting => {
+                ui.spinner();
+                ui.label(format!(
+                    "{} · {} {}",
+                    phase_label(e.phase),
+                    clock(e.progress),
+                    tr("processed", "처리 완료")
+                ));
+                return;
+            }
         }
         let available = e.available();
         let mut changed = false;
@@ -1370,15 +1400,8 @@ impl App {
                     .checkbox(&mut e.pin, tr("Pin audio", "녹음 파일 영구 보관"))
                     .changed();
             }
-            if ui
-                .button(if e.trash {
-                    tr("Restore", "복원")
-                } else {
-                    tr("Trash", "휴지통으로 이동")
-                })
-                .clicked()
-            {
-                e.trash = !e.trash;
+            if ui.button(tr("Trash", "휴지통으로 이동")).clicked() {
+                e.trash = true;
                 changed = true;
             }
         });
@@ -1514,6 +1537,45 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trash_allows_only_restore_even_for_previously_queued_entries() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (settings, _) = load(root.path())?;
+        let mut e = Entry::new(&settings);
+        e.trash = true;
+        for phase in [Phase::Queued, Phase::Interrupted, Phase::Complete] {
+            e.phase = phase;
+            e.save(root.path())?;
+            let mut reopened = load(root.path())?.1.remove(0);
+            assert_eq!(entry_actions(&reopened, None), EntryActions::RestoreOnly);
+            reopened.trash = false;
+            assert_eq!(
+                entry_actions(&reopened, None),
+                if phase == Phase::Queued {
+                    EntryActions::Waiting
+                } else {
+                    EntryActions::Available
+                }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_waits_for_the_same_recordings_live_chunk() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let (settings, _) = load(root.path())?;
+        let mut e = Entry::new(&settings);
+        e.phase = Phase::Interrupted;
+        assert_eq!(entry_actions(&e, Some(e.id)), EntryActions::Waiting);
+        assert_eq!(
+            entry_actions(&e, Some(Uuid::new_v4())),
+            EntryActions::Available
+        );
+        assert_eq!(entry_actions(&e, None), EntryActions::Available);
+        Ok(())
+    }
+
     #[test]
     fn vocabulary_roundtrip() -> Result<()> {
         let root = tempfile::tempdir()?;

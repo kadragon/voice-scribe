@@ -136,15 +136,29 @@ pub fn render(e: &Entry, template: &str, link: bool) -> Result<String> {
 fn finish(root: &Path, e: &mut Entry, now: i64) -> Result<()> {
     e.receipt = e.publishing.take();
     e.completed.get_or_insert(now);
-    e.error.clear();
-    e.phase = Phase::Complete;
+    e.copy_pending = false;
+    if e.pending.is_some() {
+        e.phase = Phase::Failed;
+    } else {
+        e.error.clear();
+        e.phase = Phase::Complete;
+    }
     e.save(root)
 }
 pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i64) -> Result<()> {
     if matches!(choice, Choice::Cancel) {
         return Ok(());
     }
+    if matches!(choice, Choice::Copy) {
+        e.copy_pending = true;
+        e.phase = Phase::Exporting;
+        e.save(root)?;
+    }
     if let Some(p) = &e.publishing {
+        // Older entries recorded only the destination of an interrupted copy.
+        if e.receipt.as_ref().is_some_and(|r| r.path != p.path) {
+            e.copy_pending = true;
+        }
         if external(&p.path)?.as_ref() == Some(&p.hash) {
             return finish(root, e, now);
         }
@@ -155,10 +169,7 @@ pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i6
     }
     let note = render(e, &s.template, s.link)?;
     let digest = hash(note.as_bytes());
-    let old = e
-        .receipt
-        .clone()
-        .filter(|_| !matches!(choice, Choice::Copy));
+    let old = e.receipt.clone().filter(|_| !e.copy_pending);
     if let Some(receipt) = &old
         && !receipt.path.try_exists()?
     {
