@@ -1,6 +1,6 @@
-# Voice Scribe 1.0.0 validation
+# Voice Scribe 1.0.x validation
 
-**[1.0.0](https://github.com/kadragon/voice-scribe/releases/tag/1.0.0) is public. Some device and distribution checks remain open.** Tested on an Apple M3 Pro with 36 GiB unified memory, macOS 27 and Xcode 27.2. See the [design gates](design/voice-scribe.md). All transcription and speaker inputs were synthetic. No participant recordings were evaluated. The earlier microphone timing probe retained no audio.
+**[1.0.2](https://github.com/kadragon/voice-scribe/releases/tag/v1.0.2) is public. Some device and distribution checks remain open.** Tested on an Apple M3 Pro with 36 GiB unified memory, macOS 27 and Xcode 27.2. See the [design gates](design/voice-scribe.md). All transcription and speaker inputs were synthetic. No participant recordings were evaluated. The earlier microphone timing probe retained no audio.
 
 ## Results by release gate
 
