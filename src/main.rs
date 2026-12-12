@@ -189,6 +189,10 @@ fn main() -> Result<()> {
     .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 
+fn is_retention_candidate(entry: &Entry, days: i64, now: i64, playing: Option<Uuid>) -> bool {
+    Some(entry.id) != playing && entry.eligible(days, now)
+}
+
 impl App {
     fn index(&self, id: Option<Uuid>) -> Option<usize> {
         self.entries.iter().position(|e| Some(e.id) == id)
@@ -218,7 +222,7 @@ impl App {
         let now = chrono::Utc::now().timestamp();
         for i in 0..self.entries.len() {
             let e = &mut self.entries[i];
-            if Some(e.id) != self.playing && e.eligible(self.settings.days, now) {
+            if is_retention_candidate(e, self.settings.days, now, self.playing) {
                 let result = e
                     .expire(self.settings.days, now)
                     .and_then(|_| e.save(&self.root));
@@ -569,5 +573,34 @@ impl eframe::App for App {
         } else {
             500
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retention_eligibility_excludes_the_playing_entry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (settings, _) = load(root)?;
+        let mut entry = Entry::new(&settings);
+        wave(&entry.audio, std::iter::repeat_n(700, 16))?;
+        entry.original = Some(Identity::read(&entry.audio)?);
+        entry.turns.push(Turn {
+            start: 0,
+            end: 16,
+            text: "Synthetic speech".into(),
+            speaker: String::new(),
+        });
+        let completed = 1_700_000_000;
+        notes::publish(root, &mut entry, &settings, Choice::Auto, completed)?;
+
+        let now = completed + 7 * 86_400;
+        assert!(is_retention_candidate(&entry, 7, now, None));
+        assert!(!is_retention_candidate(&entry, 7, now, Some(entry.id)));
+        assert!(is_retention_candidate(&entry, 7, now, Some(Uuid::new_v4())));
+        Ok(())
     }
 }
