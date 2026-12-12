@@ -1,6 +1,6 @@
 # Voice Scribe 1.0.0 validation
 
-**Local evaluation only. Release gates remain open.** Tested on an Apple M3 Pro with 36 GiB unified memory, macOS 27 and Xcode 27.2. See the [design gates](design/voice-scribe.md). All transcription and speaker inputs were synthetic. No participant recordings were evaluated. The earlier microphone timing probe retained no audio.
+**[1.0.0](https://github.com/kadragon/voice-scribe/releases/tag/1.0.0) is public. Some device and distribution checks remain open.** Tested on an Apple M3 Pro with 36 GiB unified memory, macOS 27 and Xcode 27.2. See the [design gates](design/voice-scribe.md). All transcription and speaker inputs were synthetic. No participant recordings were evaluated. The earlier microphone timing probe retained no audio.
 
 ## Results by release gate
 
@@ -15,7 +15,7 @@
 | v0.4 · context | Korean TXT and quoted CSV round trips passed. Rendered Markdown matched saved text with punctuation, a multiline title and missing fields. An undated import omitted the recorded date. | Tests checked unique and ambiguous nearby aliases, manual corrections, imports and coordinate omission. Live location permission denial and a visual preview comparison remain open. |
 | v0.4 · meaning | Manual review counted 49/50 utterances preserving meaning with Cohere Transcribe 2, above the synthetic target of 45/50. GitHub became “직허브”. | No natural-speech accuracy estimate. |
 | v0.5 · library | Tests edited, moved and deleted real temporary notes. Cancel preserved edits, copy retained the source, stale overwrite prompted a conflict and confirmed overwrite succeeded. Reopening preserved search results, trash state and prior turns after simulated retry failure. | Playback controls, edits, retry and search were exercised in the app. Output fidelity, Korean IME entry and opening a note in Obsidian remain unverified. |
-| v1.0 · distribution | The local ad hoc build passed app signature checks, the packaging script’s path and file filters and disk image checksum verification. Sparkle verified a temporary-key signed feed and disk image and rejected modifications to both. | The isolated Sparkle upgrade passed. No public release, Developer ID signature, notarization, clean Mac or upgrade from a published release. The file filters are a limited privacy check. |
+| v1.0 · distribution | The local ad hoc build passed app signature checks, the packaging script’s path and file filters and disk image checksum verification. Sparkle verified a temporary-key signed feed and disk image and rejected modifications to both. | The isolated Sparkle upgrade passed. The public DMG matched the CI artifact byte for byte. No Developer ID signature, notarization, clean Mac test or upgrade from a published release. The file filters are a limited privacy check. |
 
 ## Review regressions
 
