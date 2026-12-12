@@ -28,9 +28,38 @@ impl Location {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(from = "String")]
+pub enum PlatformState {
+    Recording,
+    Stopped,
+    Lost,
+    Storage,
+    Denied,
+    Playback,
+    Login,
+    #[default]
+    Other,
+}
+
+impl From<String> for PlatformState {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "recording" => Self::Recording,
+            "stopped" => Self::Stopped,
+            "lost" => Self::Lost,
+            "storage" => Self::Storage,
+            "denied" => Self::Denied,
+            "playback" => Self::Playback,
+            "login" => Self::Login,
+            _ => Self::Other,
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 pub struct Status {
-    pub state: String,
+    pub state: PlatformState,
     pub seconds: f64,
     pub level: f32,
     pub playing: bool,
@@ -137,6 +166,51 @@ mod tests {
     use super::*;
     use std::{ffi::CStr, sync::Mutex};
     use voice_scribe::library::Place;
+
+    #[test]
+    fn status_decoding_preserves_wire_compatibility() -> Result<()> {
+        let mut payload = serde_json::json!({
+            "state": "idle",
+            "seconds": 0.0,
+            "level": 0.0,
+            "playing": false,
+            "login": false,
+            "updates": false,
+            "location": {},
+        });
+        for (state, expected) in [
+            ("idle", PlatformState::Other),
+            ("starting", PlatformState::Other),
+            ("recording", PlatformState::Recording),
+            ("stopping", PlatformState::Other),
+            ("stopped", PlatformState::Stopped),
+            ("lost", PlatformState::Lost),
+            ("storage", PlatformState::Storage),
+            ("denied", PlatformState::Denied),
+            ("playback", PlatformState::Playback),
+            ("login", PlatformState::Login),
+            ("future state", PlatformState::Other),
+            ("", PlatformState::Other),
+        ] {
+            payload["state"] = serde_json::json!(state);
+            assert_eq!(
+                serde_json::from_value::<Status>(payload.clone())?.state,
+                expected,
+                "{state:?}"
+            );
+        }
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!(1),
+            serde_json::json!({"recording": null}),
+        ] {
+            payload["state"] = invalid;
+            assert!(serde_json::from_value::<Status>(payload.clone()).is_err());
+        }
+        payload.as_object_mut().unwrap().remove("state");
+        assert!(serde_json::from_value::<Status>(payload).is_err());
+        Ok(())
+    }
 
     #[test]
     fn native_action_payloads() {
