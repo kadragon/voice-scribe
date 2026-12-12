@@ -62,12 +62,35 @@ fn settings() -> [(&'static str, &'static str); 5] {
         (icon::FILE_TEXT, "Markdown"),
     ]
 }
-fn filters() -> [(&'static str, &'static str); 3] {
-    [
-        (icon::WAVEFORM, tr("All Recordings", "모든 녹음")),
-        (icon::STAR, tr("Favorites", "즐겨찾기")),
-        (icon::TRASH, tr("Trash", "휴지통")),
-    ]
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LibraryFilter {
+    All,
+    Favorites,
+    Trash,
+}
+
+impl LibraryFilter {
+    const ALL: [Self; 3] = [Self::All, Self::Favorites, Self::Trash];
+
+    fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Self::All => (icon::WAVEFORM, tr("All Recordings", "모든 녹음")),
+            Self::Favorites => (icon::STAR, tr("Favorites", "즐겨찾기")),
+            Self::Trash => (icon::TRASH, tr("Trash", "휴지통")),
+        }
+    }
+
+    fn recordings<'a>(self, entries: &'a [Entry], query: &str) -> impl Iterator<Item = &'a Entry> {
+        entries.iter().filter(move |entry| {
+            let in_filter = match self {
+                Self::All => !entry.trash,
+                Self::Favorites => !entry.trash && entry.favorite,
+                Self::Trash => entry.trash,
+            };
+            in_filter && entry.matches(query)
+        })
+    }
 }
 
 pub fn style(ctx: &egui::Context) {
@@ -260,7 +283,7 @@ pub struct Screen {
     pub mark: String,
     pub voice: Option<Vec<f32>>,
     tab: usize,
-    filter: usize,
+    filter: LibraryFilter,
     query: String,
     days: i64,
     template: String,
@@ -291,7 +314,7 @@ impl Screen {
             mark: String::new(),
             voice: None,
             tab: 0,
-            filter: 0,
+            filter: LibraryFilter::All,
             query: String::new(),
             days: s.days,
             template: s.template.clone(),
@@ -307,8 +330,17 @@ impl Screen {
 impl App {
     pub(super) fn show_recordings(&mut self) {
         self.screen.settings = false;
-        self.screen.filter = 0;
+        self.screen.filter = LibraryFilter::All;
         self.screen.query.clear();
+    }
+
+    fn select_first_recording(&mut self) {
+        self.selected = self
+            .screen
+            .filter
+            .recordings(&self.entries, &self.screen.query)
+            .next()
+            .map(|entry| entry.id);
     }
 
     fn import_file(&mut self) {
@@ -344,24 +376,17 @@ impl App {
                 });
                 ui.add_space(15.);
                 muted(ui, tr("   Library", "   보관함"));
-                for (n, (symbol, name)) in filters().iter().enumerate() {
+                for filter in LibraryFilter::ALL {
+                    let (symbol, name) = filter.label();
                     if nav(
                         ui,
-                        !self.screen.settings && self.screen.filter == n,
+                        !self.screen.settings && self.screen.filter == filter,
                         symbol,
                         name,
                     ) {
                         self.screen.settings = false;
-                        self.screen.filter = n;
-                        self.selected = self
-                            .entries
-                            .iter()
-                            .find(|e| {
-                                e.trash == (n == 2)
-                                    && (n != 1 || e.favorite)
-                                    && e.matches(&self.screen.query)
-                            })
-                            .map(|e| e.id);
+                        self.screen.filter = filter;
+                        self.select_first_recording();
                     }
                 }
                 ui.add_space(16.);
@@ -409,7 +434,7 @@ impl App {
                     let title = if self.screen.settings {
                         settings()[self.screen.tab].1
                     } else {
-                        filters()[self.screen.filter].1
+                        self.screen.filter.label().1
                     };
                     ui.label(RichText::new(title).size(19.).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -571,23 +596,15 @@ impl App {
                     field.request_focus();
                 }
                 if field.changed() {
-                    self.selected = self
-                        .entries
-                        .iter()
-                        .find(|e| {
-                            e.trash == (self.screen.filter == 2)
-                                && (self.screen.filter != 1 || e.favorite)
-                                && e.matches(&self.screen.query)
-                        })
-                        .map(|e| e.id);
+                    self.select_first_recording();
                 }
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for e in self.entries.iter().filter(|e| {
-                        e.trash == (self.screen.filter == 2)
-                            && (self.screen.filter != 1 || e.favorite)
-                            && e.matches(&self.screen.query)
-                    }) {
+                    for e in self
+                        .screen
+                        .filter
+                        .recordings(&self.entries, &self.screen.query)
+                    {
                         let selected = Some(e.id) == self.selected;
                         let title = display_title(e).replace('\n', " ");
                         if ui
@@ -665,7 +682,7 @@ impl App {
                             self.settings_view(ui);
                         } else if let Some(i) = self
                             .index(self.selected)
-                            .filter(|i| self.entries[*i].trash == (self.screen.filter == 2))
+                            .filter(|i| self.entries[*i].trash == (self.screen.filter == LibraryFilter::Trash))
                         {
                             self.detail(ui, i);
                         } else {
@@ -1539,6 +1556,57 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_filter_preserves_match_order_and_first_selection() {
+        let settings = Settings::new(Path::new("fixture"));
+        let entries = [
+            ("Needle regular", "", false, false),
+            ("Favorite", "needle in transcript", true, false),
+            ("Second favorite", "", true, false),
+            ("Needle trashed", "", true, true),
+        ]
+        .map(|(topic, transcript, favorite, trash)| {
+            let mut entry = Entry::new(&settings);
+            entry.topic = topic.into();
+            entry.favorite = favorite;
+            entry.trash = trash;
+            entry.turns.push(Turn {
+                start: 0,
+                end: RATE,
+                text: transcript.into(),
+                speaker: String::new(),
+            });
+            entry
+        });
+        for (filter, query, expected) in [
+            (
+                LibraryFilter::All,
+                "",
+                &["Needle regular", "Favorite", "Second favorite"][..],
+            ),
+            (
+                LibraryFilter::All,
+                "NEEDLE",
+                &["Needle regular", "Favorite"],
+            ),
+            (
+                LibraryFilter::Favorites,
+                "",
+                &["Favorite", "Second favorite"],
+            ),
+            (LibraryFilter::Favorites, "NEEDLE", &["Favorite"]),
+            (LibraryFilter::Trash, "NEEDLE", &["Needle trashed"]),
+            (LibraryFilter::Trash, "missing", &[]),
+        ] {
+            let titles: Vec<_> = filter
+                .recordings(&entries, query)
+                .map(|entry| entry.topic.as_str())
+                .collect();
+            assert_eq!(titles, expected, "{filter:?}, query {query:?}");
+        }
+    }
+
     #[test]
     fn trash_allows_only_restore_even_for_previously_queued_entries() -> Result<()> {
         let root = tempfile::tempdir()?;
