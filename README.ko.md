@@ -4,9 +4,11 @@
 
 마이크와 시스템 소리를 녹음하거나 음성 파일을 가져오면 Mac에서 전사합니다. 녹음 정보는 YAML로, 전사문과 시간 표시, 책갈피는 Markdown 본문에 저장합니다. Obsidian을 열어 둘 필요는 없습니다. 앱과 보관함, 전사 작업은 Rust로 구현했고 macOS 기능은 Swift로 연결합니다.
 
-**1.0.0은 Apple Silicon Mac용 로컬 빌드입니다.** macOS 15 이상이 필요합니다. 아직 공개 배포하지 않았습니다. 검증한 DMG는 임시 서명했으며 Apple 공증을 받지 않았습니다. 이 빌드에서는 Sparkle 업데이트가 꺼져 있습니다. 별도로 서명한 테스트 빌드 간 업데이트와 재실행은 확인했습니다. 새 Mac 설치와 공개 버전에서의 업데이트는 검증하지 않았습니다.
+**[Voice Scribe 1.0.0 다운로드](https://github.com/kadragon/voice-scribe/releases/tag/1.0.0) · Apple Silicon Mac, macOS 15 이상**
 
-## 빌드와 설치
+DMG를 열고 Voice Scribe를 응용 프로그램 폴더로 옮기세요. 앱은 임시 서명했으며 Apple 공증을 받지 않았습니다. 개발자 확인 경고가 뜨면 출처를 신뢰하는 경우에만 [Apple 안내](https://support.apple.com/ko-kr/102445)를 따르세요. 업데이트는 직접 다운로드해야 합니다. 새 Mac 설치와 공개 버전에서의 업데이트는 아직 검증하지 않았습니다.
+
+## 소스에서 빌드하기
 
 Xcode, Cargo가 포함된 최신 안정판 Rust, Git, CMake, Python 3을 준비합니다. 인터넷에 연결한 상태에서 저장소 최상위 폴더에서 실행합니다.
 
