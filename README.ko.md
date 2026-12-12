@@ -6,7 +6,9 @@
 
 **[Voice Scribe 1.0.2 다운로드](https://github.com/kadragon/voice-scribe/releases/tag/v1.0.2) · Apple Silicon Mac, macOS 15 이상**
 
-DMG를 열고 Voice Scribe를 응용 프로그램 폴더로 옮기세요. 앱은 임시 서명했으며 Apple 공증을 받지 않았습니다. 개발자 확인 경고가 뜨면 출처를 신뢰하는 경우에만 [Apple 안내](https://support.apple.com/ko-kr/102445)를 따르세요. 새 Mac에서의 설치는 아직 검증하지 않았습니다.
+DMG를 열고 Voice Scribe를 응용 프로그램 폴더로 옮기세요. 앱은 임시 서명했으며 Apple 공증을 받지 않았습니다. 개발자 확인 경고가 뜨면 출처를 신뢰하는 경우에만 [Apple 안내](https://support.apple.com/ko-kr/102445)를 따르세요.
+
+[macOS를 새로 설치한 Apple Silicon 가상 머신](docs/validation.md#installation-in-a-fresh-apple-silicon-vm)에서 설치와 첫 실행을 확인했습니다. 초기 상태의 실물 Mac에서 설치하는 단계는 아직 검증하지 않았습니다.
 
 **1.0.0에서 업데이트하기** — 1.0.0에는 Sparkle 공개 키가 없어 처음 한 번은 직접 교체해야 합니다. Voice Scribe를 종료하고 1.0.2 DMG를 여세요. 앱을 응용 프로그램 폴더로 끌어다 놓고 **대치**를 선택한 뒤 해당 폴더에서 실행하세요. 업데이트 키가 포함된 버전에서는 **설정 → 일반 → 업데이트 확인**을 누르세요. 자동 확인은 기본적으로 꺼져 있습니다.
 
