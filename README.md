@@ -4,7 +4,9 @@
 
 Record microphone or system audio, or import a file. Voice Scribe transcribes locally and writes Markdown with YAML metadata, timestamps and bookmarks. Obsidian can stay closed. Rust runs the app, library and transcription jobs. A Swift bridge handles macOS services.
 
-**[Download Voice Scribe 1.0.2](https://github.com/kadragon/voice-scribe/releases/tag/v1.0.2) for Apple silicon running macOS 15 or later.** Open the DMG and drag Voice Scribe to Applications. The app is ad hoc signed and has no Apple notarization. If macOS cannot verify the developer, follow [Apple’s guidance](https://support.apple.com/en-us/102445) only if you trust the download. Installation on a clean Mac remains unverified.
+**[Download Voice Scribe 1.0.2](https://github.com/kadragon/voice-scribe/releases/tag/v1.0.2) for Apple silicon running macOS 15 or later.** Open the DMG and drag Voice Scribe to Applications. The app is ad hoc signed and has no Apple notarization. If macOS cannot verify the developer, follow [Apple’s guidance](https://support.apple.com/en-us/102445) only if you trust the download.
+
+Installation and first launch were verified in a [fresh Apple silicon VM](docs/validation.md#installation-in-a-fresh-apple-silicon-vm). A clean physical Mac remains untested.
 
 **Updating from 1.0.0** — This version has no Sparkle public key. Quit Voice Scribe, open the 1.0.2 DMG, drag Voice Scribe to Applications and choose **Replace**. Launch the copy in Applications. In builds with an update key, use **Settings → General → Check for updates**. Automatic checks are off by default.
 
