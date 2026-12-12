@@ -498,8 +498,7 @@ impl App {
                             .clicked()
                         {
                             self.paused = !self.paused;
-                            self.platform
-                                .call(4, Path::new("/"), self.paused as u8 as f64);
+                            self.platform.dispatch(Command::SetPaused(self.paused));
                         }
                         if ui
                             .add(
@@ -852,7 +851,7 @@ impl App {
                                 )
                                 .clicked()
                             {
-                                self.platform.send(7);
+                                self.platform.dispatch(Command::RequestMicrophoneAccess);
                                 self.settings.setup = true;
                             }
                         });
@@ -870,7 +869,7 @@ impl App {
                             .changed()
                         {
                             self.platform
-                                .call(8, Path::new("/"), self.status.login as u8 as f64);
+                                .dispatch(Command::SetLaunchAtLogin(self.status.login));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if self.status.updates {
@@ -878,7 +877,7 @@ impl App {
                                     .button(tr("Check for updates", "업데이트 확인"))
                                     .clicked()
                                 {
-                                    self.platform.send(10);
+                                    self.platform.dispatch(Command::CheckForUpdates);
                                 }
                             } else {
                                 muted(
@@ -1511,10 +1510,13 @@ impl App {
             && available
         {
             if at == 0 && self.playing == Some(e.id) {
-                self.platform.send(6);
+                self.platform.dispatch(Command::StopPlayback);
                 self.playing = None;
             } else {
-                self.platform.call(5, &e.audio, at as f64 / RATE as f64);
+                self.platform.dispatch(Command::Play {
+                    path: &e.audio,
+                    start_frame: at,
+                });
                 self.playing = Some(e.id);
             }
         }
