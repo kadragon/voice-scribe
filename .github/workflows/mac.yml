@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     outputs:
       docs-only: ${{ steps.diff.outputs.docs-only }}
     steps:
@@ -62,7 +62,8 @@ jobs:
             .build/workspace-state.json
             .build/*/debug/ModuleCache
           key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
-      - run: |
+      - name: Run Swift tests
+        run: |
           export SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/manifest-module-cache"
           mkdir -p "$SWIFTPM_MODULECACHE_OVERRIDE"
           swift test --disable-automatic-resolution
@@ -87,7 +88,7 @@ jobs:
   test:
     needs: [changes, swift, rust]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     steps:
       - name: Verify required checks
         env:
