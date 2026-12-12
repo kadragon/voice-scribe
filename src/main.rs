@@ -496,7 +496,7 @@ impl App {
                 }
                 let live = e.phase == Phase::Recording;
                 if live
-                    && (e.frames < e.progress + WINDOW + 2 * RATE
+                    && (!live_chunk_ready(e.frames, e.progress)
                         || !e.error.is_empty()
                         || !e.model.path(&self.root).exists())
                 {

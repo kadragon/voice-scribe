@@ -153,6 +153,31 @@ fn conflict_choices_and_recheck() -> Result<()> {
     Ok(())
 }
 #[test]
+fn chunk_readiness_at_live_boundary_and_finalized_tail() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pcm = dir.path().join("audio");
+    let start = 26 * RATE;
+    let boundary = start + 28 * RATE;
+    let file = fs::File::create(&pcm)?;
+    let recognize = |_: &[i16]| panic!("silent audio should not reach recognition");
+
+    file.set_len(((boundary - 1) * 2) as u64)?;
+    assert!(!live_chunk_ready(boundary - 1, start));
+    assert_eq!(chunk(&pcm, start, false, recognize)?, None);
+    assert_eq!(
+        chunk(&pcm, start, true, recognize)?,
+        Some((boundary - 1, vec![]))
+    );
+
+    file.set_len((boundary * 2) as u64)?;
+    assert!(live_chunk_ready(boundary, start));
+    assert_eq!(
+        chunk(&pcm, start, false, recognize)?,
+        Some((start + 26 * RATE, vec![]))
+    );
+    Ok(())
+}
+#[test]
 fn crash_and_overlap() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
