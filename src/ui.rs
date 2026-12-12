@@ -452,7 +452,10 @@ impl App {
                         .fill(RED)
                         .corner_radius(15);
                         if ui
-                            .add_enabled(!active || self.status.state == "recording", button)
+                            .add_enabled(
+                                !active || self.status.state == PlatformState::Recording,
+                                button,
+                            )
                             .on_hover_text("Option-Command-R")
                             .clicked()
                             && let Err(e) = self.toggle()
@@ -497,7 +500,7 @@ impl App {
                     });
                 });
                 if let Some(i) = self.index(self.active)
-                    && self.status.state == "recording"
+                    && self.status.state == PlatformState::Recording
                 {
                     ui.horizontal(|ui| {
                         ui.colored_label(

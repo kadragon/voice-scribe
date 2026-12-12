@@ -10,7 +10,7 @@ use global_hotkey::{
 };
 use i18n::tr;
 use jobs::{Event, Job, Jobs};
-use platform::{Command, Platform, Status};
+use platform::{Command, Platform, PlatformState, Status};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -243,7 +243,7 @@ impl App {
     }
     fn toggle(&mut self) -> Result<()> {
         if self.active.is_some() {
-            if self.status.state == "recording" {
+            if self.status.state == PlatformState::Recording {
                 self.platform.dispatch(Command::StopRecording);
             }
             return Ok(());
@@ -265,7 +265,7 @@ impl App {
     }
     fn mark(&mut self) {
         if let Some(i) = self.index(self.active)
-            && self.status.state == "recording"
+            && self.status.state == PlatformState::Recording
         {
             self.entries[i].marks.push((
                 (self.status.seconds * RATE as f64) as usize,
@@ -423,7 +423,7 @@ impl App {
         }
         if let Some(i) = self.index(self.active) {
             let e = &mut self.entries[i];
-            if self.status.state == "recording" {
+            if self.status.state == PlatformState::Recording {
                 e.frames = (self.status.seconds * RATE as f64) as usize;
                 self.tray.set_title(Some(format!(
                     "{} {}",
@@ -442,22 +442,29 @@ impl App {
                     }
                 }
             } else if matches!(
-                self.status.state.as_str(),
-                "stopped" | "lost" | "storage" | "denied"
+                self.status.state,
+                PlatformState::Stopped
+                    | PlatformState::Lost
+                    | PlatformState::Storage
+                    | PlatformState::Denied
             ) {
                 e.frames = e
                     .journal()
                     .metadata()
                     .map(|m| m.len() as usize / 2)
                     .unwrap_or_default();
-                if self.status.state == "stopped" && e.frames > 0 {
+                if self.status.state == PlatformState::Stopped && e.frames > 0 {
                     e.phase = Phase::Queued;
                 } else {
                     e.phase = Phase::Interrupted;
-                    let reason = match self.status.state.as_str() {
-                        "denied" => tr("Recording permission denied.", "녹음 권한이 없습니다."),
-                        "lost" => tr("Audio input lost.", "오디오 입력이 끊겼습니다."),
-                        "storage" => tr("Could not save audio.", "녹음을 저장하지 못했습니다."),
+                    let reason = match self.status.state {
+                        PlatformState::Denied => {
+                            tr("Recording permission denied.", "녹음 권한이 없습니다.")
+                        }
+                        PlatformState::Lost => tr("Audio input lost.", "오디오 입력이 끊겼습니다."),
+                        PlatformState::Storage => {
+                            tr("Could not save audio.", "녹음을 저장하지 못했습니다.")
+                        }
                         _ => tr("No audio was recorded.", "녹음된 오디오가 없습니다."),
                     };
                     e.error = format!(
@@ -472,13 +479,16 @@ impl App {
                 self.platform.dispatch(Command::ResetStatus);
                 self.persist(i);
             }
-        } else if matches!(self.status.state.as_str(), "denied" | "playback" | "login") {
-            self.notice = match self.status.state.as_str() {
-                "denied" => tr(
+        } else if matches!(
+            self.status.state,
+            PlatformState::Denied | PlatformState::Playback | PlatformState::Login
+        ) {
+            self.notice = match self.status.state {
+                PlatformState::Denied => tr(
                     "Check microphone access in System Settings → Privacy & Security.",
                     "시스템 설정 → 개인정보 보호 및 보안에서 마이크 권한을 확인하세요.",
                 ),
-                "playback" => tr(
+                PlatformState::Playback => tr(
                     "Playback failed. Check access to the original audio file.",
                     "재생할 수 없습니다. 원본 오디오 파일과 접근 권한을 확인하세요.",
                 ),
