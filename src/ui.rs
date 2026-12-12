@@ -949,7 +949,7 @@ impl App {
                 for e in self
                     .entries
                     .iter()
-                    .filter(|e| e.eligible(self.screen.days, now) && Some(e.id) != self.playing)
+                    .filter(|e| is_retention_candidate(e, self.screen.days, now, self.playing))
                 {
                     ui.label(e.audio.display().to_string());
                     count += 1;
