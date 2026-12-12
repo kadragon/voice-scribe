@@ -15,7 +15,7 @@
 | v0.4 · context | Korean TXT and quoted CSV round trips passed. Rendered Markdown matched saved text with punctuation, a multiline title and missing fields. An undated import omitted the recorded date. | Tests checked unique and ambiguous nearby aliases, manual corrections, imports and coordinate omission. Live location permission denial and a visual preview comparison remain open. |
 | v0.4 · meaning | Manual review counted 49/50 utterances preserving meaning with Cohere Transcribe 2, above the synthetic target of 45/50. All 40 topic, scheduling, attendance and closing sentences retained their meaning. Nine of ten tool names were recognizable, including phonetic spellings. GitHub became “직허브”. | No natural-speech accuracy estimate. |
 | v0.5 · library | Tests edited, moved and deleted real temporary notes. Cancel preserved edits and copy retained the source. When the file changed again during overwrite confirmation, the stale confirmation preserved the concurrent edit and triggered another conflict. Overwrite succeeded after fresh confirmation. Reopening preserved search results, trash state and prior turns after simulated retry failure. | Playback controls, edits, retry and search were exercised in the app. Output fidelity, Korean IME entry and opening a note in Obsidian remain unverified. |
-| v1.0 · distribution | The local ad hoc build passed app signature checks, the packaging script’s path and file filters and disk image checksum verification. Sparkle verified a temporary-key signed feed and disk image and rejected modifications to both. | The isolated Sparkle upgrade passed. The public DMG matched the CI artifact byte for byte. No Developer ID signature, notarization, clean Mac test or upgrade from a published release. The file filters are a limited privacy check. |
+| v1.0 · distribution | The local ad hoc build passed app signature checks, the packaging script’s path and file filters and disk image checksum verification. Sparkle verified a temporary-key signed feed and disk image and rejected modifications to both. | The isolated Sparkle upgrade passed. The public DMG matched the CI artifact byte for byte. The published 1.0.1 → 1.0.2 upgrade passed. No Developer ID signature, notarization or clean Mac test. The file filters are a limited privacy check. |
 
 ## Review regressions
 
@@ -34,6 +34,21 @@ After restarting with a deliberately corrupted test copy of Base, re-transcripti
 The macOS package job runs `bash scripts/test-install.sh dist/*.dmg` on a fresh hosted runner before publication. It checks the public DMG against the SHA-256 published with 1.0.0, copies the app into an empty temporary Applications directory, then replaces the entire bundle with the candidate. Each copy must match its mounted source, including file contents and symlinks. After ejecting each image, the test checks the installed signature, executable and bundle identifier.
 
 Public 1.0.0 is ad hoc signed, unnotarized and lacks a Sparkle public key. Its first replacement requires a manual download. Both images can have build number 10000. This checks file installation and replacement only. It does not launch the app, exercise Gatekeeper on a clean Mac or prove an automatic version upgrade. The disposable-key test below is separate from production signing.
+
+The [package run for fd2e349](https://github.com/kadragon/voice-scribe/actions/runs/48962247606) produced an ad hoc signed candidate (10000). On macOS 27.0.1 (26A434, arm64), the replacement test passed with this artifact. Its embedded 32-byte public key matched the repository variable. The app requires a signed feed and verification before extraction. The run skipped production signing and publication because it was a manual workflow run.
+
+## Published Sparkle upgrade
+
+The [1.0.1 (10001)](https://github.com/kadragon/voice-scribe/actions/runs/48964406121) and [1.0.2 (10002)](https://github.com/kadragon/voice-scribe/actions/runs/48964754285) tag jobs used the existing GitHub Actions variable and secret for Sparkle signing. Both checked replacement from public 1.0.0, verified the signed feed and DMG and rejected modified copies before publication. Both apps are ad hoc signed and unnotarized.
+
+On macOS 27.0.1 (26A434, arm64), the downloaded feeds and DMGs matched their GitHub SHA-256 digests. Both apps carried the same public key. CryptoKit verified each DMG against its feed signature.
+
+| Release | DMG SHA-256 |
+| --- | --- |
+| [1.0.1](https://github.com/kadragon/voice-scribe/releases/tag/v1.0.1) | `b22d7e4e2f0f2b3a827768990d4adf1ed367f033c3a68963852d8dd46a1426e4` |
+| [1.0.2](https://github.com/kadragon/voice-scribe/releases/tag/v1.0.2) | `581837750d110871c230ddcb83e3ca06ae2fef8f4422abac1461b34cca47a60a` |
+
+In a temporary Applications directory, **Settings → General → Check for updates** in the unmodified 1.0.1 app offered 1.0.2 from the public GitHub feed. Sparkle logged successful EdDSA checks for the feed and update. It continued after a stale download bookmark warning. Reopening **Check for updates** brought **Install and Relaunch** to the front. The relaunched app passed `codesign --verify --deep --strict`, matched the target Info.plist and executable SHA-256, and reported 1.0.2 as current. Automatic checks are off by default.
 
 ## Isolated Sparkle upgrade
 

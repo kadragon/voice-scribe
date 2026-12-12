@@ -4,9 +4,11 @@
 
 마이크와 시스템 소리를 녹음하거나 음성 파일을 가져오면 Mac에서 전사합니다. 녹음 정보는 YAML로, 전사문과 시간 표시, 책갈피는 Markdown 본문에 저장합니다. Obsidian을 열어 둘 필요는 없습니다. 앱과 보관함, 전사 작업은 Rust로 구현했고 macOS 기능은 Swift로 연결합니다.
 
-**[Voice Scribe 1.0.0 다운로드](https://github.com/kadragon/voice-scribe/releases/tag/1.0.0) · Apple Silicon Mac, macOS 15 이상**
+**[Voice Scribe 1.0.2 다운로드](https://github.com/kadragon/voice-scribe/releases/tag/v1.0.2) · Apple Silicon Mac, macOS 15 이상**
 
-DMG를 열고 Voice Scribe를 응용 프로그램 폴더로 옮기세요. 앱은 임시 서명했으며 Apple 공증을 받지 않았습니다. 개발자 확인 경고가 뜨면 출처를 신뢰하는 경우에만 [Apple 안내](https://support.apple.com/ko-kr/102445)를 따르세요. 업데이트는 직접 다운로드해야 합니다. 새 Mac 설치와 공개 버전에서의 업데이트는 아직 검증하지 않았습니다.
+DMG를 열고 Voice Scribe를 응용 프로그램 폴더로 옮기세요. 앱은 임시 서명했으며 Apple 공증을 받지 않았습니다. 개발자 확인 경고가 뜨면 출처를 신뢰하는 경우에만 [Apple 안내](https://support.apple.com/ko-kr/102445)를 따르세요. 새 Mac에서의 설치는 아직 검증하지 않았습니다.
+
+**1.0.0에서 업데이트하기** — 1.0.0에는 Sparkle 공개 키가 없어 처음 한 번은 직접 교체해야 합니다. Voice Scribe를 종료하고 1.0.2 DMG를 여세요. 앱을 응용 프로그램 폴더로 끌어다 놓고 **대치**를 선택한 뒤 해당 폴더에서 실행하세요. 업데이트 키가 포함된 버전에서는 **설정 → 일반 → 업데이트 확인**을 누르세요. 자동 확인은 기본적으로 꺼져 있습니다.
 
 ## 소스에서 빌드하기
 
@@ -15,7 +17,7 @@ Xcode, Cargo가 포함된 최신 안정판 Rust, Git, CMake, Python 3을 준비�
 ```sh
 bash scripts/engine.sh
 bash scripts/package.sh
-open dist/VoiceScribe-1.0.0.dmg
+open dist/VoiceScribe-1.0.2.dmg
 ```
 
 Voice Scribe를 응용 프로그램 폴더로 옮겨 실행합니다. macOS가 실행을 차단하면 보안 설정은 유지하고 빌드 출처를 확인하세요.
