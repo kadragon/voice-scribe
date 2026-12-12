@@ -12,6 +12,7 @@ use transcribe_cpp::{RunOptions, Session, TimestampKind};
 pub const RATE: usize = 16000;
 pub const WINDOW: usize = RATE * 26;
 const OVERLAP: usize = RATE * 2;
+const LIVE_WINDOW: usize = WINDOW + OVERLAP;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Model {
     #[default]
@@ -235,6 +236,10 @@ pub fn read_pcm(path: &Path, start: usize, end: usize) -> Result<Vec<i16>> {
         .collect())
 }
 
+pub fn live_chunk_ready(duration: usize, start: usize) -> bool {
+    duration >= start + LIVE_WINDOW
+}
+
 // Sample indices are always playable time. Prefer cuts in pauses. When speech
 // crosses a cut, both windows see it but only one owns each word midpoint.
 pub fn chunk(
@@ -244,12 +249,12 @@ pub fn chunk(
     recognize: impl FnOnce(&[i16]) -> Result<Vec<Turn>>,
 ) -> Result<Option<(usize, Vec<Turn>)>> {
     let duration = path.metadata()?.len() as usize / 2;
-    if start >= duration || (!finalized && duration < start + WINDOW + OVERLAP) {
+    if start >= duration || (!finalized && !live_chunk_ready(duration, start)) {
         return Ok(None);
     }
     let base = start.saturating_sub(OVERLAP);
     let mut lo = base;
-    let mut hi = duration.min(start + WINDOW + OVERLAP);
+    let mut hi = duration.min(start + LIVE_WINDOW);
     let mut end = if hi == duration && finalized {
         duration
     } else {
