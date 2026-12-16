@@ -295,6 +295,88 @@ fn write_terms(path: &Path, hints: &str) -> Result<()> {
     Ok(())
 }
 
+/// The transcript turn an enrollment started from.
+struct Origin {
+    id: Uuid,
+    speaker: String,
+    /// The enrollment turn's start frame.
+    start: usize,
+    /// Frames covered by the selected paragraph.
+    span: (usize, usize),
+}
+
+/// Labels the speaker model assigns to an anonymous voice cluster.
+fn anonymous(speaker: &str) -> bool {
+    speaker
+        .strip_prefix("Speaker ")
+        .is_some_and(|n| n.parse::<usize>().is_ok())
+}
+
+/// Measured transcript row heights, so off-screen rows only reserve space.
+#[derive(Default)]
+struct Rows {
+    key: Option<(Uuid, bool, u32, usize)>,
+    heights: Vec<f32>,
+}
+impl Rows {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        id: Uuid,
+        editing: bool,
+        n: usize,
+        mut row: impl FnMut(&mut Ui, usize),
+    ) {
+        let width = ui.available_width();
+        let key = (id, editing, width.round() as u32, n);
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.heights.clear();
+        }
+        self.heights.resize(n, 0.);
+        for (k, height) in self.heights.iter_mut().enumerate() {
+            let size = egui::vec2(width, *height);
+            if size.y > 0. && !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size))
+            {
+                ui.allocate_space(size);
+                continue;
+            }
+            *height = ui.scope(|ui| row(ui, k)).response.rect.height();
+        }
+    }
+}
+
+type Ranges = Vec<(usize, usize)>;
+
+/// Names every turn of the origin's speaker and returns the longest turns of that
+/// person and of other speakers, for calibration. `sampled` leaves out the origin
+/// turn when it is the profile's own enrollment sample.
+/// An anonymous cluster is renamed throughout the recording; any other label
+/// (a person's name or "Unknown") only within the selected paragraph, so
+/// correcting one wrong name leaves that person's other turns alone.
+fn claim(turns: &mut [Turn], o: &Origin, name: &str, sampled: bool) -> (Ranges, Ranges) {
+    let cluster = anonymous(&o.speaker);
+    let (mut known, mut unknown) = (vec![], vec![]);
+    for t in turns {
+        let selected =
+            t.speaker == o.speaker && (cluster || (o.span.0 <= t.start && t.end <= o.span.1));
+        if selected || t.speaker == name {
+            if !(sampled && t.start == o.start) {
+                known.push((t.start, t.end));
+            }
+            t.speaker = name.into();
+        } else if t.speaker != "Unknown" && t.speaker != o.speaker {
+            // The corrected label's remaining turns may be mislabeled too.
+            unknown.push((t.start, t.end));
+        }
+    }
+    for v in [&mut known, &mut unknown] {
+        v.sort_by_key(|&(a, b)| std::cmp::Reverse(b - a));
+        v.truncate(20);
+    }
+    (known, unknown)
+}
+
 pub struct Screen {
     pub settings: bool,
     hide_sidebar: bool,
@@ -312,6 +394,8 @@ pub struct Screen {
     edit: Option<Entry>,
     conflict: Option<(Uuid, Option<String>)>,
     sample: Entry,
+    origin: Option<Origin>,
+    rows: Rows,
 }
 impl Screen {
     pub fn new(s: &Settings) -> Self {
@@ -343,6 +427,8 @@ impl Screen {
             edit: None,
             conflict: None,
             sample: example,
+            origin: None,
+            rows: Rows::default(),
         }
     }
 
@@ -1163,6 +1249,8 @@ impl App {
                 "음성 파일이나 전사문의 발화 구간으로 화자를 등록하세요. 보정을 마쳐야 이름을 표시합니다. 프로필을 삭제해도 기존 노트는 바뀌지 않습니다.",
             ),
         );
+        let mut saved = None;
+        let mut existing = None;
         ui.add_enabled_ui(
             !self.busy && self.root.join("speaker.onnx").exists(),
             |ui| {
@@ -1172,10 +1260,33 @@ impl App {
                     && let Some(path) = audio().pick_file()
                 {
                     self.screen.voice = None;
+                    self.screen.origin = None;
                     self.screen.consent = false;
                     self.submit(Job::Voice(path, None));
                 }
                 if self.screen.voice.is_some() {
+                    if let Some(o) = &self.screen.origin {
+                        muted(
+                            ui,
+                            format!(
+                                "{} {} · {}",
+                                tr("Selected turn", "선택한 발화"),
+                                clock(o.start),
+                                o.speaker
+                            ),
+                        );
+                        if !self.settings.profiles.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                muted(ui, tr("Existing speaker:", "기존 화자로 지정:"));
+                                for (k, p) in self.settings.profiles.iter().enumerate() {
+                                    if ui.button(&p.name).clicked() {
+                                        existing = Some(k);
+                                    }
+                                }
+                            });
+                            muted(ui, tr("Or save as a new speaker:", "또는 새 화자로 등록:"));
+                        }
+                    }
                     ui.add(
                         TextEdit::singleline(&mut self.screen.name)
                             .hint_text(tr("Speaker name", "화자 이름")),
@@ -1195,18 +1306,18 @@ impl App {
                             )
                             .clicked()
                         {
-                            if let Ok(p) = Profile::enroll(
+                            saved = Profile::enroll(
                                 &self.screen.name,
                                 self.screen.voice.take().unwrap(),
                                 self.screen.consent,
-                            ) {
-                                self.settings.profiles.push(p);
-                            }
+                            )
+                            .ok();
                             self.screen.name.clear();
                             self.screen.consent = false;
                         }
                         if ui.button(tr("Cancel", "취소")).clicked() {
                             self.screen.voice = None;
+                            self.screen.origin = None;
                             self.screen.name.clear();
                             self.screen.consent = false;
                         }
@@ -1214,6 +1325,14 @@ impl App {
                 }
             },
         );
+        if let Some(p) = saved {
+            self.enroll(p);
+        } else if let Some(k) = existing {
+            self.screen.voice = None;
+            self.screen.name.clear();
+            self.screen.consent = false;
+            self.attach(k, false);
+        }
         ui.separator();
         muted(
             ui,
@@ -1269,6 +1388,37 @@ impl App {
         }
     }
 
+    /// Saves a consented profile. When it came from a transcript turn, names that
+    /// turn's speaker throughout the recording and calibrates from its other turns.
+    fn enroll(&mut self, p: Profile) {
+        self.settings.profiles.push(p);
+        self.configure();
+        self.attach(self.settings.profiles.len() - 1, true);
+    }
+
+    /// Names the origin turn's speaker after a profile throughout its recording
+    /// and recalibrates that profile from the recording's turns.
+    fn attach(&mut self, profile: usize, sampled: bool) {
+        let name = self.settings.profiles[profile].name.clone();
+        let Some(o) = self.screen.origin.take() else {
+            return;
+        };
+        let Some(i) = self.index(Some(o.id)).filter(|i| {
+            entry_actions(&self.entries[*i], self.processing) == EntryActions::Available
+        }) else {
+            return;
+        };
+        let e = &mut self.entries[i];
+        let (known, unknown) = claim(&mut e.turns, &o, &name, sampled);
+        let (path, available) = (e.audio.clone(), e.available());
+        e.phase = Phase::Exporting;
+        self.persist(i);
+        self.publish(i, Choice::Auto);
+        if available {
+            self.submit(Job::Learn(profile, path, known, unknown));
+        }
+    }
+
     fn detail(&mut self, ui: &mut Ui, i: usize) {
         if self
             .screen
@@ -1296,7 +1446,9 @@ impl App {
                 }
             });
             let mut rename = None;
-            for (k, t) in edit.turns.iter_mut().enumerate() {
+            let mut rows = std::mem::take(&mut self.screen.rows);
+            rows.show(ui, edit.id, true, edit.turns.len(), |ui, k| {
+                let t = &mut edit.turns[k];
                 ui.horizontal(|ui| {
                     muted(ui, clock(t.start));
                     ui.text_edit_singleline(&mut t.speaker);
@@ -1312,7 +1464,8 @@ impl App {
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
-            }
+            });
+            self.screen.rows = rows;
             if let Some((k, name)) = rename {
                 let old = &self.entries[i].turns[k].speaker;
                 for (a, b) in edit.turns.iter_mut().zip(&self.entries[i].turns) {
@@ -1526,7 +1679,12 @@ impl App {
             }
         }
         ui.separator();
-        for t in &e.turns {
+        let can_enroll = available && !self.busy && self.root.join("speaker.onnx").is_file();
+        let groups = paragraphs(&e.turns);
+        let mut rows = std::mem::take(&mut self.screen.rows);
+        rows.show(ui, e.id, false, groups.len(), |ui, g| {
+            let group = &e.turns[groups[g].clone()];
+            let t = &group[0];
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(available, Button::new(clock(t.start)).small())
@@ -1536,18 +1694,22 @@ impl App {
                 }
                 ui.label(RichText::new(&t.speaker).strong().color(GREEN));
                 if ui
-                    .add_enabled(
-                        available && !self.busy && self.root.join("speaker.onnx").is_file(),
-                        Button::new(tr("Enroll…", "화자 등록…")).small(),
-                    )
+                    .add_enabled(can_enroll, Button::new(tr("Enroll…", "화자 등록…")).small())
                     .clicked()
                 {
-                    enroll = Some((t.start, t.end));
+                    // The longest turn gives the steadiest voice sample.
+                    let longest = (0..group.len())
+                        .max_by_key(|&k| group[k].end - group[k].start)
+                        .unwrap();
+                    let span = (t.start, group[group.len() - 1].end);
+                    enroll = Some((groups[g].start + longest, span));
                 }
             });
-            ui.label(&t.text);
+            let text: Vec<_> = group.iter().map(|t| t.text.trim()).collect();
+            ui.label(text.join(" "));
             ui.add_space(4.);
-        }
+        });
+        self.screen.rows = rows;
         if let Some(at) = play
             && available
         {
@@ -1562,7 +1724,15 @@ impl App {
                 self.playing = Some(e.id);
             }
         }
-        if let Some(range) = enroll {
+        if let Some((k, span)) = enroll {
+            let t = &e.turns[k];
+            let range = (t.start, t.end);
+            self.screen.origin = Some(Origin {
+                id: e.id,
+                speaker: t.speaker.clone(),
+                start: t.start,
+                span,
+            });
             let path = e.audio.clone();
             self.screen.open_settings(SettingsTab::Speakers);
             self.screen.consent = false;
@@ -1668,6 +1838,54 @@ mod tests {
         );
         assert_eq!(entry_actions(&e, None), EntryActions::Available);
         Ok(())
+    }
+
+    #[test]
+    fn enrolling_from_a_turn_names_that_speaker_and_collects_calibration_turns() {
+        let turn = |start: usize, len: usize, speaker: &str| Turn {
+            start,
+            end: start + len,
+            text: String::new(),
+            speaker: speaker.into(),
+        };
+        let mut turns = vec![
+            turn(0, 2, "Speaker 1"),
+            turn(10, 5, "Speaker 2"),
+            turn(20, 1, "Speaker 1"),
+            turn(30, 3, "Speaker 1"),
+            turn(40, 4, "Unknown"),
+        ];
+        let origin = Origin {
+            id: Uuid::new_v4(),
+            speaker: "Speaker 1".into(),
+            start: 0,
+            span: (0, 2),
+        };
+        let (known, unknown) = claim(&mut turns.clone(), &origin, "Kim", true);
+        assert_eq!(known, [(30, 33), (20, 21)]);
+        assert_eq!(unknown, [(10, 15)]);
+
+        // An existing profile keeps the origin turn and turns already named for it.
+        turns[1].speaker = "Kim".into();
+        let (known, unknown) = claim(&mut turns, &origin, "Kim", false);
+        let speakers: Vec<_> = turns.iter().map(|t| t.speaker.as_str()).collect();
+        assert_eq!(speakers, ["Kim", "Kim", "Kim", "Kim", "Unknown"]);
+        assert_eq!(known, [(10, 15), (30, 33), (0, 2), (20, 21)]);
+        assert!(unknown.is_empty());
+
+        // Correcting a named paragraph renames only that paragraph, and the old
+        // name's other turns are not trusted as other speakers.
+        turns[3].speaker = "Lee".into();
+        turns[1].speaker = "Park".into();
+        let correction = Origin {
+            speaker: "Kim".into(),
+            ..origin
+        };
+        let (known, unknown) = claim(&mut turns, &correction, "Lee", false);
+        let speakers: Vec<_> = turns.iter().map(|t| t.speaker.as_str()).collect();
+        assert_eq!(speakers, ["Lee", "Park", "Kim", "Lee", "Unknown"]);
+        assert_eq!(known, [(30, 33), (0, 2)]);
+        assert_eq!(unknown, [(10, 15)]);
     }
 
     #[test]

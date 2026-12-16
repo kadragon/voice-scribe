@@ -27,6 +27,8 @@ pub enum Job {
     Download(Option<Model>),
     Voice(PathBuf, Option<(usize, usize)>),
     Calibrate(usize, Vec<PathBuf>, Vec<PathBuf>),
+    /// Calibrate a profile from turns of one recording: its speaker's turns, then others'.
+    Learn(usize, PathBuf, Vec<(usize, usize)>, Vec<(usize, usize)>),
     Remove(Option<Model>),
 }
 pub enum Event {
@@ -38,6 +40,7 @@ pub enum Event {
     Installed(Option<Model>),
     Voice(Vec<f32>),
     Calibration(usize, Vec<Vec<f32>>, Vec<Vec<f32>>),
+    Learned(usize, Vec<Vec<f32>>, Vec<Vec<f32>>),
     Error(String),
     Removed,
 }
@@ -86,13 +89,20 @@ impl Worker {
         }
         Ok(self.speaker.as_mut().unwrap())
     }
-    fn voice(&mut self, path: &Path, range: Option<(usize, usize)>) -> Result<Vec<f32>> {
+    fn voices(&mut self, path: &Path, ranges: &[(usize, usize)]) -> Result<Vec<Result<Vec<f32>>>> {
         let dir = tempfile::tempdir()?;
         let pcm = dir.path().join("sample");
         self.platform.decode(path, &pcm)?;
         let n = pcm.metadata()?.len() as usize / 2;
-        let (a, b) = range.unwrap_or((0, 30 * RATE));
-        self.speaker()?.voice(&read_pcm(&pcm, a, b.min(n))?)
+        let speaker = self.speaker()?;
+        Ok(ranges
+            .iter()
+            .map(|&(a, b)| speaker.voice(&read_pcm(&pcm, a.min(n), b.min(n))?))
+            .collect())
+    }
+    fn voice(&mut self, path: &Path, range: Option<(usize, usize)>) -> Result<Vec<f32>> {
+        self.voices(path, &[range.unwrap_or((0, 30 * RATE))])?
+            .remove(0)
     }
     fn run(&mut self, mut e: Entry, profiles: Vec<Profile>) -> Result<()> {
         let live = e.phase == Phase::Recording;
@@ -193,6 +203,13 @@ impl Worker {
                         .collect::<Result<Vec<_>>>()
                 };
                 Event::Calibration(i, voices(known)?, voices(unknown)?)
+            }
+            Job::Learn(i, path, known, unknown) => {
+                // Turns too short or silent to embed are skipped rather than failing the batch.
+                let mut voices = |ranges: Vec<(usize, usize)>| -> Result<Vec<Vec<f32>>> {
+                    Ok(self.voices(&path, &ranges)?.into_iter().flatten().collect())
+                };
+                Event::Learned(i, voices(known)?, voices(unknown)?)
             }
             Job::Remove(model) => {
                 if let Some(m) = model {
