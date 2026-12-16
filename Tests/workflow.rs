@@ -354,6 +354,29 @@ fn uncertain_voices_and_corrected_history() -> Result<()> {
 }
 
 #[test]
+fn paragraphs_join_one_speaker_and_split_at_pauses_and_length() {
+    let turn = |start: usize, end: usize, speaker: &str| Turn {
+        start: start * RATE,
+        end: end * RATE,
+        text: String::new(),
+        speaker: speaker.into(),
+    };
+    let turns = [
+        turn(0, 1, "A"),
+        turn(1, 2, "A"),
+        turn(2, 3, "B"),
+        turn(5, 6, "B"),
+        turn(6, 7, "A"),
+        turn(7, 30, "A"),
+        turn(30, 46, "A"),
+        turn(46, 47, "A"),
+    ];
+    // Speaker change, a 2 s pause, then a paragraph capped at 40 s.
+    assert_eq!(paragraphs(&turns), [0..2, 2..3, 3..4, 4..7, 7..8]);
+    assert!(paragraphs(&[]).is_empty());
+}
+
+#[test]
 fn custom_template_matches_saved_note() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -374,7 +397,7 @@ fn custom_template_matches_saved_note() -> Result<()> {
     assert_eq!(
         body,
         format!(
-            "{}\n2026-12-12 23:59:59 +09:00 | 00:00:03\n회의실: A & B | A\nko | {} | Microphone\n[Audio](<{link}>)\n{}\n- [00:00:01] Note\n- [00:00:01] **A** First\n- [00:00:02] **A** Last\n{{{{location}}}}\n",
+            "{}\n2026-12-12 23:59:59 +09:00 | 00:00:03\n회의실: A & B | A\nko | {} | Microphone\n[Audio](<{link}>)\n{}\n- [00:00:01] Note\n- [00:00:01] **A** First Last\n{{{{location}}}}\n",
             e.topic,
             e.model.name(),
             e.tags

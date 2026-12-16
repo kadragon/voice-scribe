@@ -104,6 +104,30 @@ pub struct Turn {
     pub speaker: String,
 }
 
+/// A new paragraph starts at a pause this long, in frames.
+const PAUSE: usize = 2 * RATE;
+/// A paragraph stops taking turns once it has run this long, in frames.
+const SPAN: usize = 40 * RATE;
+
+/// Runs of consecutive turns by the same speaker, split at pauses and before
+/// they grow too long to read as one paragraph.
+pub fn paragraphs(turns: &[Turn]) -> Vec<std::ops::Range<usize>> {
+    let mut groups: Vec<std::ops::Range<usize>> = vec![];
+    for (k, t) in turns.iter().enumerate() {
+        match groups.last_mut() {
+            Some(g)
+                if turns[g.start].speaker == t.speaker
+                    && t.start < turns[k - 1].end + PAUSE
+                    && t.start < turns[g.start].start + SPAN =>
+            {
+                g.end = k + 1
+            }
+            _ => groups.push(k..k + 1),
+        }
+    }
+    groups
+}
+
 pub struct Engine {
     pub model: Model,
     weights: PathBuf,

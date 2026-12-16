@@ -1,4 +1,7 @@
-use crate::library::{Entry, Phase, Settings, clock};
+use crate::{
+    engine::paragraphs,
+    library::{Entry, Phase, Settings, clock},
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -101,9 +104,19 @@ pub fn render(e: &Entry, template: &str, link: bool) -> Result<String> {
     );
     fields.insert(
         "transcript",
-        e.turns
-            .iter()
-            .map(|t| format!("- [{}] **{}** {}", clock(t.start), t.speaker, t.text))
+        paragraphs(&e.turns)
+            .into_iter()
+            .map(|g| {
+                let group = &e.turns[g];
+                let text: Vec<_> = group.iter().map(|t| t.text.trim()).collect();
+                let t = &group[0];
+                format!(
+                    "- [{}] **{}** {}",
+                    clock(t.start),
+                    t.speaker,
+                    text.join(" ")
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n"),
     );
