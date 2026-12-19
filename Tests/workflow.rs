@@ -182,6 +182,55 @@ fn chunk_readiness_at_live_boundary_and_finalized_tail() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn recording_end_uses_complete_journal_frames() -> Result<()> {
+    for (journal, frames, progress, stopped_phase) in [
+        (None, 0, 0, Phase::Interrupted),
+        (Some(vec![]), 0, 0, Phase::Interrupted),
+        (Some(vec![1]), 0, 0, Phase::Interrupted),
+        (Some(vec![1, 2, 3]), 1, 0, Phase::Queued),
+        (
+            Some(vec![1; 28 * RATE * 2]),
+            28 * RATE,
+            26 * RATE,
+            Phase::Queued,
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (s, _) = load(root)?;
+        let mut e = Entry::new(&s);
+        e.frames = frames + RATE;
+        e.progress = progress;
+        if let Some(bytes) = &journal {
+            fs::write(e.journal(), bytes)?;
+        }
+        e.save(root)?;
+
+        let mut stopped = e.clone();
+        stopped.finish_recording(true);
+        assert_eq!((stopped.frames, stopped.phase), (frames, stopped_phase));
+
+        e.finish_recording(false);
+        assert_eq!((e.frames, e.phase), (frames, Phase::Interrupted));
+        let recovered = load(root)?.1.remove(0);
+        assert_eq!((recovered.frames, recovered.phase), (e.frames, e.phase));
+        let path = root.join("Entries").join(format!("{}.json", e.id));
+        let saved: Entry = serde_json::from_slice(&fs::read(path)?)?;
+        assert_eq!((saved.phase, saved.frames), (Phase::Interrupted, frames));
+        assert_eq!(saved.progress, recovered.progress);
+        assert_eq!(recovered.progress, progress);
+        assert_eq!(stopped.progress, progress);
+        if let Some(bytes) = journal {
+            assert_eq!(fs::read(e.journal())?, bytes);
+        } else {
+            assert!(!e.journal().try_exists()?);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn crash_and_overlap() -> Result<()> {
     let dir = tempfile::tempdir()?;
