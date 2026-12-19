@@ -26,7 +26,7 @@ use voice_scribe::{
     engine::*,
     library::*,
     notes::{self, Choice},
-    speaker::Profile,
+    speaker::{Learning, Profile},
 };
 
 struct App {
@@ -401,15 +401,10 @@ impl App {
                         }
                     }
                     Event::Learned(i, known, unknown) => {
-                        // Learning from one recording must not switch off a working profile.
                         if let Some(p) = self.settings.profiles.get_mut(i) {
-                            let mut next = p.clone();
-                            match next.calibrate(&known, &unknown) {
-                                Ok(()) => {
-                                    *p = next;
-                                    self.configure();
-                                }
-                                Err(_) if p.threshold.is_some() => {
+                            match p.learn(&known, &unknown) {
+                                Ok(Learning::Updated) => self.configure(),
+                                Ok(Learning::KeptPrevious) => {
                                     self.notice = tr(
                                         "This recording could not separate the voices. The previous calibration was kept.",
                                         "이 녹음으로는 목소리를 구분하기 어려워 기존 보정을 유지했습니다.",

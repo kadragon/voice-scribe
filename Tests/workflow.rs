@@ -1,6 +1,11 @@
 use anyhow::Result;
 use std::{fs, path::Path};
-use voice_scribe::{engine::*, library::*, notes::*, speaker::Profile};
+use voice_scribe::{
+    engine::*,
+    library::*,
+    notes::*,
+    speaker::{Learning, Profile},
+};
 const NOW: i64 = 1700000000;
 fn fixture(root: &Path) -> Result<(Settings, Entry)> {
     let (s, _) = load(root)?;
@@ -309,6 +314,26 @@ fn nearby_rooms_and_private_coordinates() -> Result<()> {
         let text = fs::read_to_string(file?.path())?;
         assert!(!text.contains("37.123") && !text.contains("127.654"));
     }
+    Ok(())
+}
+
+#[test]
+fn recording_calibration_preserves_a_working_profile() -> Result<()> {
+    let mut profile = Profile::enroll("A", vec![1., 0.], true)?;
+    let known = [vec![0.9, 0.2]];
+    let ambiguous = [vec![0.9, 0.3]];
+    let error = profile.learn(&known, &ambiguous).unwrap_err();
+    assert_eq!(error.to_string(), "Insufficient separation");
+    assert_eq!(profile.threshold, None);
+
+    assert_eq!(profile.learn(&known, &[vec![0., 1.]])?, Learning::Updated);
+    let threshold = profile.threshold.unwrap();
+    assert_eq!(profile.learn(&known, &ambiguous)?, Learning::KeptPrevious);
+    assert_eq!(profile.threshold, Some(threshold));
+    assert_eq!(
+        Profile::identify(&[1., 0.], &[profile]).as_deref(),
+        Some("A")
+    );
     Ok(())
 }
 

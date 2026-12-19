@@ -11,6 +11,13 @@ pub struct Profile {
     voice: Vec<f32>,
     pub threshold: Option<f32>,
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Learning {
+    Updated,
+    KeptPrevious,
+}
+
 fn similarity(a: &[f32], b: &[f32]) -> f32 {
     let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
     dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()
@@ -29,6 +36,23 @@ impl Profile {
     }
     pub fn calibrate(&mut self, known: &[Vec<f32>], unknown: &[Vec<f32>]) -> Result<()> {
         self.threshold = None;
+        self.threshold = Some(self.calibration_threshold(known, unknown)?);
+        Ok(())
+    }
+
+    /// A single recording may lack enough distinct voices to replace a working calibration.
+    pub fn learn(&mut self, known: &[Vec<f32>], unknown: &[Vec<f32>]) -> Result<Learning> {
+        match self.calibration_threshold(known, unknown) {
+            Ok(threshold) => {
+                self.threshold = Some(threshold);
+                Ok(Learning::Updated)
+            }
+            Err(_) if self.threshold.is_some() => Ok(Learning::KeptPrevious),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn calibration_threshold(&self, known: &[Vec<f32>], unknown: &[Vec<f32>]) -> Result<f32> {
         let hit = known
             .iter()
             .map(|x| similarity(&self.voice, x))
@@ -45,8 +69,7 @@ impl Profile {
                 && hit > 0.45,
             "Insufficient separation"
         );
-        self.threshold = Some(((hit + miss) / 2.).max(0.45));
-        Ok(())
+        Ok(((hit + miss) / 2.).max(0.45))
     }
     pub fn identify(voice: &[f32], profiles: &[Self]) -> Option<String> {
         let mut scores = profiles
