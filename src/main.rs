@@ -463,15 +463,8 @@ impl App {
                     | PlatformState::Storage
                     | PlatformState::Denied
             ) {
-                e.frames = e
-                    .journal()
-                    .metadata()
-                    .map(|m| m.len() as usize / 2)
-                    .unwrap_or_default();
-                if self.status.state == PlatformState::Stopped && e.frames > 0 {
-                    e.phase = Phase::Queued;
-                } else {
-                    e.phase = Phase::Interrupted;
+                e.finish_recording(self.status.state == PlatformState::Stopped);
+                if e.phase == Phase::Interrupted {
                     let reason = match self.status.state {
                         PlatformState::Denied => {
                             tr("Recording permission denied.", "녹음 권한이 없습니다.")

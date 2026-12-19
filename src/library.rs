@@ -228,6 +228,21 @@ impl Entry {
     pub fn journal(&self) -> PathBuf {
         self.audio.with_extension("pcm")
     }
+
+    /// Only a clean stop with at least one complete PCM sample can start transcription.
+    pub fn finish_recording(&mut self, clean_stop: bool) {
+        self.frames = self
+            .journal()
+            .metadata()
+            .map(|m| m.len() as usize / 2)
+            .unwrap_or_default();
+        self.phase = if clean_stop && self.frames > 0 {
+            Phase::Queued
+        } else {
+            Phase::Interrupted
+        };
+    }
+
     pub fn usage(&self) -> u64 {
         if self.source == Input::Import {
             return 0;
@@ -337,12 +352,7 @@ pub fn load(root: &Path) -> Result<(Settings, Vec<Entry>)> {
         if path.extension().is_some_and(|x| x == "json") {
             let mut e: Entry = serde_json::from_reader(BufReader::new(fs::File::open(path)?))?;
             if e.phase == Phase::Recording {
-                e.frames = e
-                    .journal()
-                    .metadata()
-                    .map(|m| m.len() as usize / 2)
-                    .unwrap_or_default();
-                e.phase = Phase::Interrupted;
+                e.finish_recording(false);
                 e.save(root)?;
             }
             entries.push(e);
