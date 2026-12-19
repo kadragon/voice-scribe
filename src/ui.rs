@@ -1654,15 +1654,9 @@ impl App {
                 })
                 .clicked()
         {
-            if !e.turns.is_empty() && e.pending.is_none() {
-                export = Some(Choice::Auto);
-            } else {
-                e.retry(
-                    e.pending
-                        .filter(|m| m.path(&self.root).exists())
-                        .unwrap_or(self.settings.model),
-                );
-                changed = true;
+            match e.retry_failed(&self.root, self.settings.model) {
+                RetryOutcome::Export => export = Some(Choice::Auto),
+                RetryOutcome::Queued => changed = true,
             }
         }
         ui.horizontal_wrapped(|ui| {

@@ -476,6 +476,87 @@ fn moved_vault_offers_copy_in_new_destination() -> Result<()> {
 }
 
 #[test]
+fn retry_export_preserves_external_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, mut e) = fixture(root)?;
+    let audio = fs::read(&e.audio)?;
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let note = e.receipt.as_ref().unwrap().path.clone();
+    e.turns[0].text = "Local edit".into();
+    s.template.clear();
+    assert!(publish(root, &mut e, &s, Choice::Auto, NOW).is_err());
+    e.phase = Phase::Failed;
+    e.save(root)?;
+    fs::write(&note, "External edit")?;
+
+    let (s, mut entries) = load(root)?;
+    let e = &mut entries[0];
+    assert_eq!(e.retry_failed(root, s.model), RetryOutcome::Export);
+    assert_eq!(e.phase, Phase::Failed);
+    assert_eq!(e.pending, None);
+    publish(root, e, &s, Choice::Auto, NOW)?;
+    assert_eq!(e.phase, Phase::Conflict);
+    assert_eq!(fs::read_to_string(note)?, "External edit");
+    assert_eq!(fs::read(&e.audio)?, audio);
+    Ok(())
+}
+
+#[test]
+fn retry_interrupted_recording_uses_current_model() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, _) = load(root)?;
+    let mut e = Entry::new(&s);
+    let pcm = vec![1; RATE * 2];
+    fs::write(e.journal(), &pcm)?;
+    e.save(root)?;
+    e = load(root)?.1.remove(0);
+    assert_eq!(e.phase, Phase::Interrupted);
+    assert_eq!(e.retry_failed(root, Model::Base), RetryOutcome::Queued);
+    assert_eq!(e.pending, Some(Model::Base));
+    assert_eq!(fs::read(e.journal())?, pcm);
+    Ok(())
+}
+
+#[test]
+fn retry_transcription_resumes_or_restarts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (_, mut e) = fixture(root)?;
+    let audio = fs::read(&e.audio)?;
+    let previous = e.turns.clone();
+    e.retry(Model::Base);
+    e.progress = RATE;
+    e.staged.push(previous[0].clone());
+    e.phase = Phase::Failed;
+    e.error = "Transcription failed".into();
+    e.save(root)?;
+    e = load(root)?.1.remove(0);
+
+    let model = Model::Base.path(root);
+    fs::write(&model, b"fixture")?;
+    assert_eq!(e.retry_failed(root, Model::Small), RetryOutcome::Queued);
+    assert_eq!(e.phase, Phase::Queued);
+    assert!(e.error.is_empty());
+    assert_eq!(e.pending, Some(Model::Base));
+    assert_eq!(e.progress, RATE);
+    assert_eq!(e.staged, previous[..1]);
+
+    e.phase = Phase::Failed;
+    fs::remove_file(model)?;
+    assert_eq!(e.retry_failed(root, Model::Small), RetryOutcome::Queued);
+    assert_eq!(e.pending, Some(Model::Small));
+    assert_eq!(e.progress, 0);
+    assert!(e.staged.is_empty());
+    e.save(root)?;
+    let reopened = load(root)?.1.remove(0);
+    assert_eq!(reopened.turns, previous);
+    assert_eq!(fs::read(&reopened.audio)?, audio);
+    Ok(())
+}
+
+#[test]
 fn export_permission_loss_and_retry() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir()?;
