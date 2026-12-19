@@ -1,4 +1,29 @@
 use crate::i18n::tr;
+pub(super) fn retention_label(status: Retention, playing: bool) -> String {
+    let pending = tr("Cleanup date undecided", "삭제 대상 날짜 미정");
+    match status {
+        Retention::Excluded => tr("Excluded from automatic cleanup", "자동 정리 제외").into(),
+        Retention::Pending => pending.into(),
+        Retention::Due if playing => tr(
+            "Eligible for deletion · paused during playback",
+            "삭제 대상 · 재생 중 정리 보류",
+        )
+        .into(),
+        Retention::Due => tr("Eligible for deletion", "삭제 대상").into(),
+        Retention::From(at) => {
+            let Some(date) = chrono::DateTime::from_timestamp(at, 0) else {
+                return pending.into();
+            };
+            date.with_timezone(&chrono::Local)
+                .format(tr(
+                    "Eligible for deletion from %Y-%m-%d %H:%M:%S",
+                    "%Y년 %-m월 %-d일 %H:%M:%S부터 삭제 대상",
+                ))
+                .to_string()
+        }
+    }
+}
+
 fn phase_label(phase: Phase) -> &'static str {
     match phase {
         Phase::Recording => tr("Recording", "녹음 중"),
@@ -1513,6 +1538,10 @@ impl App {
         if !e.error.is_empty() {
             ui.colored_label(RED, crate::i18n::message(&e.error));
         }
+        let status = e.retention(self.settings.days, chrono::Utc::now().timestamp());
+        if !e.expired && !e.trash && matches!(status, Retention::Excluded | Retention::Pending) {
+            muted(ui, retention_label(status, false));
+        }
         if e.phase == Phase::Recording {
             if ui
                 .add(
@@ -1546,6 +1575,9 @@ impl App {
             }
         }
         let available = e.available();
+        if available && matches!(status, Retention::From(_) | Retention::Due) {
+            muted(ui, retention_label(status, self.playing == Some(e.id)));
+        }
         let mut changed = false;
         let mut play = None;
         let mut enroll = None;
