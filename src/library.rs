@@ -109,6 +109,12 @@ impl Settings {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RetryOutcome {
+    Export,
+    Queued,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Retention {
     Excluded,
     Pending,
@@ -280,10 +286,25 @@ impl Entry {
             self,
         )
     }
+    fn has_current_transcript(&self) -> bool {
+        !self.turns.is_empty() && self.pending.is_none()
+    }
+
+    /// Request export of the current transcript or queue transcription for retry or recovery.
+    pub fn retry_failed(&mut self, root: &Path, default_model: Model) -> RetryOutcome {
+        if self.has_current_transcript() {
+            return RetryOutcome::Export;
+        }
+        let model = self
+            .pending
+            .filter(|m| m.path(root).exists())
+            .unwrap_or(default_model);
+        self.retry(model);
+        RetryOutcome::Queued
+    }
+
     pub fn retry(&mut self, model: Model) {
-        if self.pending.unwrap_or(self.model) != model
-            || !self.turns.is_empty() && self.pending.is_none()
-        {
+        if self.pending.unwrap_or(self.model) != model || self.has_current_transcript() {
             self.progress = 0;
             self.staged.clear();
         }
