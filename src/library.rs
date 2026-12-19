@@ -108,6 +108,14 @@ impl Settings {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Retention {
+    Excluded,
+    Pending,
+    From(i64),
+    Due,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub id: Uuid,
@@ -228,16 +236,25 @@ impl Entry {
             .map(|m| m.len())
             .unwrap_or_default()
     }
+    pub fn retention(&self, days: i64, now: i64) -> Retention {
+        if !matches!(days, 7 | 30 | 90) || self.source == Input::Import || self.pin {
+            return Retention::Excluded;
+        }
+        if self.phase != Phase::Complete
+            || self.pending.is_some()
+            || self.receipt.is_none()
+            || self.turns.is_empty()
+        {
+            return Retention::Pending;
+        }
+        match self.completed.and_then(|at| at.checked_add(days * 86_400)) {
+            Some(at) if now >= at => Retention::Due,
+            Some(at) => Retention::From(at),
+            None => Retention::Pending,
+        }
+    }
     pub fn eligible(&self, days: i64, now: i64) -> bool {
-        matches!(days, 7 | 30 | 90)
-            && self.source != Input::Import
-            && self.phase == Phase::Complete
-            && self.pending.is_none()
-            && !self.pin
-            && self.receipt.is_some()
-            && !self.turns.is_empty()
-            && self.completed.is_some_and(|at| now - at >= days * 86400)
-            && self.available()
+        self.retention(days, now) == Retention::Due && self.available()
     }
     pub fn expire(&mut self, days: i64, now: i64) -> Result<()> {
         if !self.eligible(days, now) {

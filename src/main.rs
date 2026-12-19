@@ -611,7 +611,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retention_eligibility_excludes_the_playing_entry() -> Result<()> {
+    fn retention_detail_and_playback_follow_first_export() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let (settings, _) = load(root)?;
@@ -624,13 +624,53 @@ mod tests {
             text: "Synthetic speech".into(),
             speaker: String::new(),
         });
+        assert_eq!(entry.retention(7, 0), Retention::Pending);
         let completed = 1_700_000_000;
         notes::publish(root, &mut entry, &settings, Choice::Auto, completed)?;
 
         let now = completed + 7 * 86_400;
+        notes::publish(root, &mut entry, &settings, Choice::Auto, completed + 60)?;
+        let note = &entry.receipt.as_ref().unwrap().path;
+        let audio = fs::read(&entry.audio)?;
+        let markdown = fs::read(note)?;
+        assert_eq!(entry.retention(7, now - 1), Retention::From(now));
+        let local = chrono::DateTime::from_timestamp(now, 0)
+            .unwrap()
+            .with_timezone(&chrono::Local);
+        assert_eq!(
+            ui::retention_label(entry.retention(7, now - 1), false),
+            format!(
+                "{}부터 삭제 대상",
+                local.format("%Y년 %-m월 %-d일 %H:%M:%S")
+            )
+        );
+        assert_eq!(
+            entry.retention(30, now),
+            Retention::From(completed + 30 * 86_400)
+        );
+        assert!(!entry.eligible(7, now - 1));
+        for time in [now, now + 1] {
+            assert_eq!(entry.retention(7, time), Retention::Due);
+            assert_eq!(
+                ui::retention_label(entry.retention(7, time), false),
+                "삭제 대상"
+            );
+        }
         assert!(is_retention_candidate(&entry, 7, now, None));
         assert!(!is_retention_candidate(&entry, 7, now, Some(entry.id)));
         assert!(is_retention_candidate(&entry, 7, now, Some(Uuid::new_v4())));
+        assert_eq!(entry.retention(0, now), Retention::Excluded);
+        entry.pin = true;
+        assert!(!entry.eligible(7, now));
+        assert_eq!(
+            ui::retention_label(entry.retention(7, now), false),
+            "자동 정리 제외"
+        );
+        entry.pin = false;
+        entry.source = Input::Import;
+        assert_eq!(entry.retention(7, now), Retention::Excluded);
+        assert_eq!(fs::read(&entry.audio)?, audio);
+        assert_eq!(fs::read(note)?, markdown);
         Ok(())
     }
 }
