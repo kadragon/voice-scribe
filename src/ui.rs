@@ -326,6 +326,40 @@ struct Origin {
     selection: Selection,
 }
 
+/// The speaker being enrolled. A voice sample arrives first, then a name with consent.
+#[derive(Default)]
+pub struct Enrollment {
+    origin: Option<Origin>,
+    voice: Option<Vec<f32>>,
+    name: String,
+    consent: bool,
+}
+impl Enrollment {
+    /// Waits for a new voice sample. A typed name stays, but consent never carries over
+    /// to another voice.
+    fn start(&mut self, origin: Option<Origin>) {
+        self.origin = origin;
+        self.voice = None;
+        self.consent = false;
+    }
+    pub fn sampled(&mut self, voice: Vec<f32>) {
+        self.voice = Some(voice);
+    }
+    fn can_save(&self) -> bool {
+        self.voice.is_some() && self.consent && !self.name.trim().is_empty()
+    }
+    /// Ends the draft as a new profile, with the paragraph it came from.
+    fn save(&mut self) -> Option<(Profile, Option<Origin>)> {
+        let draft = std::mem::take(self);
+        let profile = Profile::enroll(&draft.name, draft.voice?, draft.consent).ok()?;
+        Some((profile, draft.origin))
+    }
+    /// Ends the draft without a new profile and returns the paragraph it came from.
+    fn close(&mut self) -> Option<Origin> {
+        std::mem::take(self).origin
+    }
+}
+
 /// Measured transcript row heights, so off-screen rows only reserve space.
 #[derive(Default)]
 struct Rows {
@@ -365,19 +399,16 @@ pub struct Screen {
     hide_sidebar: bool,
     focus_search: bool,
     pub mark: String,
-    pub voice: Option<Vec<f32>>,
+    pub enrollment: Enrollment,
     tab: SettingsTab,
     filter: LibraryFilter,
     query: String,
     days: i64,
     template: String,
     alias: String,
-    name: String,
-    consent: bool,
     edit: Option<Entry>,
     conflict: Option<(Uuid, Option<String>)>,
     sample: Entry,
-    origin: Option<Origin>,
     rows: Rows,
 }
 impl Screen {
@@ -398,19 +429,16 @@ impl Screen {
             hide_sidebar: false,
             focus_search: false,
             mark: String::new(),
-            voice: None,
+            enrollment: Enrollment::default(),
             tab: SettingsTab::General,
             filter: LibraryFilter::All,
             query: String::new(),
             days: s.days,
             template: s.template.clone(),
             alias: String::new(),
-            name: String::new(),
-            consent: false,
             edit: None,
             conflict: None,
             sample: example,
-            origin: None,
             rows: Rows::default(),
         }
     }
@@ -1240,13 +1268,11 @@ impl App {
                 .clicked()
                 && let Some(path) = audio().pick_file()
             {
-                self.screen.voice = None;
-                self.screen.origin = None;
-                self.screen.consent = false;
+                self.screen.enrollment.start(None);
                 self.submit(Job::Voice(path, None));
             }
-            if self.screen.voice.is_some() {
-                if let Some(o) = &self.screen.origin {
+            if self.screen.enrollment.voice.is_some() {
+                if let Some(o) = &self.screen.enrollment.origin {
                     muted(
                         ui,
                         format!(
@@ -1269,11 +1295,11 @@ impl App {
                     }
                 }
                 ui.add(
-                    TextEdit::singleline(&mut self.screen.name)
+                    TextEdit::singleline(&mut self.screen.enrollment.name)
                         .hint_text(tr("Speaker name", "화자 이름")),
                 );
                 ui.checkbox(
-                    &mut self.screen.consent,
+                    &mut self.screen.enrollment.consent,
                     tr(
                         "The speaker consents to local voice recognition.",
                         "화자가 이 Mac에서의 음성 식별에 동의했습니다.",
@@ -1282,36 +1308,25 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
-                            self.screen.consent && !self.screen.name.trim().is_empty(),
+                            self.screen.enrollment.can_save(),
                             primary(tr("Save profile", "프로필 저장")),
                         )
                         .clicked()
                     {
-                        saved = Profile::enroll(
-                            &self.screen.name,
-                            self.screen.voice.take().unwrap(),
-                            self.screen.consent,
-                        )
-                        .ok();
-                        self.screen.name.clear();
-                        self.screen.consent = false;
+                        saved = self.screen.enrollment.save();
                     }
                     if ui.button(tr("Cancel", "취소")).clicked() {
-                        self.screen.voice = None;
-                        self.screen.origin = None;
-                        self.screen.name.clear();
-                        self.screen.consent = false;
+                        self.screen.enrollment.close();
                     }
                 });
             }
         });
-        if let Some(p) = saved {
-            self.enroll(p);
-        } else if let Some(k) = existing {
-            self.screen.voice = None;
-            self.screen.name.clear();
-            self.screen.consent = false;
-            self.attach(k, false);
+        if let Some((p, origin)) = saved {
+            self.enroll(p, origin);
+        } else if let Some(k) = existing
+            && let Some(origin) = self.screen.enrollment.close()
+        {
+            self.attach(k, origin, false);
         }
         ui.separator();
         muted(
@@ -1370,19 +1385,18 @@ impl App {
 
     /// Saves a consented profile. When it came from a transcript turn, names that
     /// turn's speaker throughout the recording and calibrates from its other turns.
-    fn enroll(&mut self, p: Profile) {
+    fn enroll(&mut self, p: Profile, origin: Option<Origin>) {
         self.settings.profiles.push(p);
         self.configure();
-        self.attach(self.settings.profiles.len() - 1, true);
+        if let Some(origin) = origin {
+            self.attach(self.settings.profiles.len() - 1, origin, true);
+        }
     }
 
     /// Names the origin turn's speaker after a profile throughout its recording
     /// and recalibrates that profile from the recording's turns.
-    fn attach(&mut self, profile: usize, sampled: bool) {
+    fn attach(&mut self, profile: usize, o: Origin, sampled: bool) {
         let name = self.settings.profiles[profile].name.clone();
-        let Some(o) = self.screen.origin.take() else {
-            return;
-        };
         let Some(i) = self.index(Some(o.id)).filter(|i| {
             entry_actions(&self.entries[*i], self.processing) == EntryActions::Available
         }) else {
@@ -1702,14 +1716,12 @@ impl App {
         }
         if let Some(selection) = enroll {
             let range = selection.sample();
-            self.screen.origin = Some(Origin {
+            self.screen.enrollment.start(Some(Origin {
                 id: e.id,
                 selection,
-            });
+            }));
             let path = e.audio.clone();
             self.screen.open_settings(SettingsTab::Speakers);
-            self.screen.consent = false;
-            self.screen.voice = None;
             self.submit(Job::Voice(path, Some(range)));
         }
         if changed {
@@ -1811,6 +1823,51 @@ mod tests {
         );
         assert_eq!(entry_actions(&e, None), EntryActions::Available);
         Ok(())
+    }
+
+    #[test]
+    fn enrollment_drops_consent_for_each_new_voice_and_hands_over_its_origin() {
+        let origin = |id| {
+            Some(Origin {
+                id,
+                selection: Selection::paragraph(&[Turn::default()]),
+            })
+        };
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut draft = Enrollment::default();
+        draft.start(origin(first));
+        draft.name = " Kim ".into();
+        draft.consent = true;
+        assert!(!draft.can_save());
+        draft.sampled(vec![1., 0.]);
+        assert!(draft.can_save());
+
+        // Another voice keeps the typed name but needs its own sample and consent.
+        draft.start(origin(second));
+        assert_eq!(draft.name, " Kim ");
+        assert!(draft.voice.is_none() && !draft.consent);
+        draft.sampled(vec![0., 1.]);
+        assert!(!draft.can_save());
+        draft.consent = true;
+        let (profile, saved) = draft.save().unwrap();
+        assert_eq!(profile.name, "Kim");
+        assert_eq!(saved.unwrap().id, second);
+
+        // Nothing of a finished or cancelled draft reaches the next one.
+        assert!(draft.voice.is_none() && draft.origin.is_none());
+        assert!(draft.name.is_empty() && !draft.consent);
+        draft.start(origin(first));
+        draft.sampled(vec![1., 0.]);
+        draft.name = "Lee".into();
+        draft.consent = true;
+        assert_eq!(draft.close().unwrap().id, first);
+        assert!(draft.voice.is_none() && draft.origin.is_none());
+        assert!(draft.name.is_empty() && !draft.consent);
+
+        // A dedicated sample replaces a transcript paragraph.
+        draft.start(origin(first));
+        draft.start(None);
+        assert!(draft.origin.is_none());
     }
 
     #[test]

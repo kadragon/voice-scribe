@@ -387,7 +387,7 @@ impl App {
                         )
                         .into();
                     }
-                    Event::Voice(v) => self.screen.voice = Some(v),
+                    Event::Voice(v) => self.screen.enrollment.sampled(v),
                     Event::Calibration(i, known, unknown) => {
                         if let Some(p) = self.settings.profiles.get_mut(i) {
                             let result = p.calibrate(&known, &unknown);
