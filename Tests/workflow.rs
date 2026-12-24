@@ -240,7 +240,7 @@ fn transcription_result_replaces_the_transcript_only_on_success() -> Result<()> 
     for (phase, failed) in [
         (Phase::Recording, Phase::Recording),
         (Phase::Interrupted, Phase::Interrupted),
-        (Phase::Queued, Phase::Failed),
+        (Phase::Queued, Phase::Queued),
         (Phase::Processing, Phase::Failed),
     ] {
         let mut e = e.clone();
@@ -261,6 +261,23 @@ fn transcription_result_replaces_the_transcript_only_on_success() -> Result<()> 
     assert_eq!((e.model, e.pending), (Model::Base, None));
     assert_eq!(e.revision, Model::Base.revision());
     assert_eq!(e.phase, Phase::Exporting);
+    Ok(())
+}
+
+#[test]
+fn late_live_failure_keeps_a_stopped_recording_queued() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, _) = load(root)?;
+    let mut e = Entry::new(&s);
+    let journal = vec![0; 60 * RATE * 2];
+    fs::write(e.journal(), &journal)?;
+
+    e.finish_recording(true);
+    e.fail_transcription("Local inference failed".into());
+    assert_eq!(e.phase, Phase::Queued);
+    assert!(e.transcribable(root));
+    assert_eq!(fs::read(e.journal())?, journal);
     Ok(())
 }
 

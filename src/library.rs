@@ -357,9 +357,13 @@ impl Entry {
         self.phase = Phase::Exporting;
     }
 
-    /// Record why transcription failed. A live failure must not end or relabel the recording.
+    /// Record why transcription failed. A live failure must not end or relabel the recording,
+    /// even when it arrives after the stop: only a job on finished audio runs as `Processing`.
     pub fn fail_transcription(&mut self, error: String) {
-        if !matches!(self.phase, Phase::Recording | Phase::Interrupted) {
+        if !matches!(
+            self.phase,
+            Phase::Recording | Phase::Interrupted | Phase::Queued
+        ) {
             self.phase = Phase::Failed;
         }
         self.error = error;
