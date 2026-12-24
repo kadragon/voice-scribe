@@ -130,7 +130,7 @@ impl Worker {
             e.frames = pcm.metadata()?.len() as usize / 2;
             self.tx.send(Event::Source(Box::new(e.clone())))?;
         }
-        let selected = e.pending.unwrap_or(e.model);
+        let selected = e.requested_model();
         ensure!(
             selected.path(&self.root).is_file(),
             "Install the selected model and retry"
@@ -146,9 +146,8 @@ impl Worker {
         while let Some((end, turns)) = chunk(&pcm, e.progress, !live, |data| {
             engine.recognize(data, &e.language, &e.hints)
         })? {
-            e.progress = end;
             self.tx.send(Event::Progress(e.id, end, turns.clone()))?;
-            e.staged.extend(turns);
+            e.record_chunk(end, turns);
             if live {
                 break;
             }
@@ -165,11 +164,7 @@ impl Worker {
                     t.speaker = "Unknown".into();
                 }
             }
-            e.turns = std::mem::take(&mut e.staged);
-            e.model = selected;
-            e.revision = selected.revision().into();
-            e.pending = None;
-            e.phase = Phase::Exporting;
+            e.complete_transcription();
             self.tx.send(Event::Ready(Box::new(e)))?;
         }
         Ok(())

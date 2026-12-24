@@ -1,5 +1,5 @@
 use crate::{
-    engine::{Model, RATE, Turn},
+    engine::{Model, RATE, Turn, live_chunk_ready},
     notes::{DEFAULT, Receipt},
     speaker::Profile,
 };
@@ -305,6 +305,49 @@ impl Entry {
         !self.turns.is_empty() && self.pending.is_none()
     }
 
+    /// The model the next transcription must use.
+    pub fn requested_model(&self) -> Model {
+        self.pending.unwrap_or(self.model)
+    }
+
+    /// Whether a worker can take this entry now. A recording qualifies once a full live chunk
+    /// is ready and its model is installed, until the first error.
+    pub fn transcribable(&self, root: &Path) -> bool {
+        !self.trash
+            && match self.phase {
+                Phase::Recording => {
+                    live_chunk_ready(self.frames, self.progress)
+                        && self.error.is_empty()
+                        && self.model.path(root).exists()
+                }
+                Phase::Queued | Phase::Processing => true,
+                _ => false,
+            }
+    }
+
+    /// Stage one transcribed chunk ending at frame `end`.
+    pub fn record_chunk(&mut self, end: usize, turns: Vec<Turn>) {
+        self.progress = end;
+        self.staged.extend(turns);
+    }
+
+    /// Replace the transcript with the staged turns and request export.
+    pub fn complete_transcription(&mut self) {
+        self.turns = std::mem::take(&mut self.staged);
+        self.model = self.requested_model();
+        self.revision = self.model.revision().into();
+        self.pending = None;
+        self.phase = Phase::Exporting;
+    }
+
+    /// Record why transcription failed. A live failure must not end or relabel the recording.
+    pub fn fail_transcription(&mut self, error: String) {
+        if !matches!(self.phase, Phase::Recording | Phase::Interrupted) {
+            self.phase = Phase::Failed;
+        }
+        self.error = error;
+    }
+
     /// Request export of the current transcript or queue transcription for retry or recovery.
     pub fn retry_failed(&mut self, root: &Path, default_model: Model) -> RetryOutcome {
         if self.has_current_transcript() {
@@ -319,7 +362,7 @@ impl Entry {
     }
 
     pub fn retry(&mut self, model: Model) {
-        if self.pending.unwrap_or(self.model) != model || self.has_current_transcript() {
+        if self.requested_model() != model || self.has_current_transcript() {
             self.progress = 0;
             self.staged.clear();
         }

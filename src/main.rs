@@ -349,8 +349,7 @@ impl App {
             Event::Progress(id, end, turns) => {
                 if let Some(i) = self.index(Some(id)) {
                     let e = &mut self.entries[i];
-                    e.progress = end;
-                    e.staged.extend(turns);
+                    e.record_chunk(end, turns);
                     if e.phase != Phase::Processing {
                         self.processing = None;
                     }
@@ -368,11 +367,7 @@ impl App {
             Event::Failed(id, msg) => {
                 self.processing = None;
                 if let Some(i) = self.index(Some(id)) {
-                    let e = &mut self.entries[i];
-                    if e.phase != Phase::Recording && e.phase != Phase::Interrupted {
-                        e.phase = Phase::Failed;
-                    }
-                    e.error = msg;
+                    self.entries[i].fail_transcription(msg);
                     self.persist(i);
                 }
             }
@@ -511,33 +506,22 @@ impl App {
         while let Ok(event) = self.jobs.rx.try_recv() {
             self.event(event);
         }
-        if self.processing.is_none() && !self.busy {
-            for e in &mut self.entries {
-                if e.trash {
-                    continue;
-                }
-                let live = e.phase == Phase::Recording;
-                if live
-                    && (!live_chunk_ready(e.frames, e.progress)
-                        || !e.error.is_empty()
-                        || !e.model.path(&self.root).exists())
-                {
-                    continue;
-                }
-                if !live && !matches!(e.phase, Phase::Queued | Phase::Processing) {
-                    continue;
-                }
-                if !live {
-                    e.phase = Phase::Processing;
-                    e.save(&self.root)?;
-                }
-                self.processing = Some(e.id);
-                self.jobs.submit(Job::Transcribe(
-                    Box::new(e.clone()),
-                    self.settings.profiles.clone(),
-                ));
-                break;
+        if self.processing.is_none()
+            && !self.busy
+            && let Some(e) = self
+                .entries
+                .iter_mut()
+                .find(|e| e.transcribable(&self.root))
+        {
+            if e.phase != Phase::Recording {
+                e.phase = Phase::Processing;
+                e.save(&self.root)?;
             }
+            self.processing = Some(e.id);
+            self.jobs.submit(Job::Transcribe(
+                Box::new(e.clone()),
+                self.settings.profiles.clone(),
+            ));
         }
         if self.last_sweep.elapsed() > Duration::from_secs(3600) {
             self.expire();
