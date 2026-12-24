@@ -736,6 +736,27 @@ fn retry_transcription_resumes_or_restarts() -> Result<()> {
 }
 
 #[test]
+fn retry_after_no_speech_starts_over() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, _) = load(root)?;
+    let mut e = Entry::new(&s);
+    fs::write(e.journal(), vec![0; 60 * RATE * 2])?;
+    e.finish_recording(true);
+    let silent = |_: &[i16]| -> Result<Vec<Turn>> { panic!("silence reached the recognizer") };
+    while let Some((end, turns)) = chunk(&e.journal(), e.progress, true, silent)? {
+        e.record_chunk(end, turns);
+    }
+    assert_eq!((e.progress, e.staged.len()), (e.frames, 0));
+
+    e.phase = Phase::Failed;
+    e.retry(s.model);
+    assert_eq!((e.phase, e.progress), (Phase::Queued, 0));
+    assert!(chunk(&e.journal(), e.progress, true, silent)?.is_some());
+    Ok(())
+}
+
+#[test]
 fn export_permission_loss_and_retry() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir()?;

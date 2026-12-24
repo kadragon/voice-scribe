@@ -382,8 +382,11 @@ impl Entry {
         RetryOutcome::Queued
     }
 
+    /// Queue transcription with `model`. Staged progress resumes unless it belongs to another
+    /// model or a finished run, including one that reached the end without finding speech.
     pub fn retry(&mut self, model: Model) {
-        if self.requested_model() != model || self.has_current_transcript() {
+        let no_speech = self.staged.is_empty() && self.progress >= self.frames;
+        if self.requested_model() != model || self.has_current_transcript() || no_speech {
             self.progress = 0;
             self.staged.clear();
         }
