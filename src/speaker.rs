@@ -35,9 +35,10 @@ impl Profile {
     }
     /// The label this person's turns carry. A name that reads as an automatic label is
     /// marked, so the person is never taken for the anonymous voice of the same label.
+    /// A name that already ends in the mark gets another, so two names never share a label.
     fn label(&self) -> String {
-        if is_automatic(&self.name) {
-            format!("{} (profile)", self.name)
+        if is_automatic(self.name.trim_end_matches(MARK)) {
+            format!("{}{MARK}", self.name)
         } else {
             self.name.clone()
         }
@@ -94,6 +95,8 @@ impl Profile {
 const UNKNOWN: &str = "Unknown";
 /// Prefix of the numbered labels given to anonymous voice clusters.
 const CLUSTER: &str = "Speaker ";
+/// Suffix that tells a profile's label from an automatic one.
+const MARK: &str = " (profile)";
 
 fn is_cluster(speaker: &str) -> bool {
     speaker
@@ -278,6 +281,12 @@ mod tests {
                 .unwrap();
             assert_eq!(Profile::identify(&[1., 0.], &[person]), Some(label));
         }
+
+        // A profile named like a marked label is still someone else.
+        assert_ne!(
+            profile("Speaker 1").label(),
+            profile("Speaker 1 (profile)").label()
+        );
 
         // Turns without a recognizable voice are no one's samples either.
         let mut turns = vec![turn(0, 2, "Unknown"), turn(10, 5, "Speaker 1")];
