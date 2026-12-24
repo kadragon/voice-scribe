@@ -1396,14 +1396,15 @@ impl App {
     /// Names the origin turn's speaker after a profile throughout its recording
     /// and recalibrates that profile from the recording's turns.
     fn attach(&mut self, profile: usize, o: Origin, sampled: bool) {
-        let name = self.settings.profiles[profile].name.clone();
         let Some(i) = self.index(Some(o.id)).filter(|i| {
             entry_actions(&self.entries[*i], self.processing) == EntryActions::Available
         }) else {
             return;
         };
         let e = &mut self.entries[i];
-        let (known, unknown) = o.selection.claim(&mut e.turns, &name, sampled);
+        let (known, unknown) =
+            o.selection
+                .claim(&mut e.turns, &self.settings.profiles[profile], sampled);
         let (path, available) = (e.audio.clone(), e.available());
         e.phase = Phase::Exporting;
         self.persist(i);
