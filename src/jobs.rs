@@ -36,6 +36,10 @@ pub enum Event {
     Ready(Box<Entry>),
     Failed(Uuid, String),
     Downloaded(u64),
+    /// The only event that ends a job other than `Job::Transcribe`.
+    Done(Outcome),
+}
+pub enum Outcome {
     Installed(Option<Model>),
     Voice(Vec<f32>),
     Calibration(usize, Vec<Vec<f32>>, Vec<Vec<f32>>),
@@ -128,9 +132,7 @@ impl Worker {
             if speaker::path(&self.root).is_file() {
                 self.speaker()?.label(&pcm, &mut e.staged, &profiles)?;
             } else {
-                for t in &mut e.staged {
-                    t.speaker = "Unknown".into();
-                }
+                speaker::label_unknown(&mut e.staged);
             }
             e.complete_transcription();
             self.tx.send(Event::Ready(Box::new(e)))?;
@@ -138,7 +140,7 @@ impl Worker {
         Ok(())
     }
     fn handle(&mut self, job: Job) -> Result<()> {
-        let event = match job {
+        let outcome = match job {
             Job::Transcribe(e, profiles) => {
                 let id = e.id;
                 if let Err(error) = self.run(*e, profiles) {
@@ -155,9 +157,9 @@ impl Worker {
                 } else {
                     speaker::install(&self.root, progress)?;
                 }
-                Event::Installed(model)
+                Outcome::Installed(model)
             }
-            Job::Voice(path, range) => Event::Voice(self.voice(&path, range)?),
+            Job::Voice(path, range) => Outcome::Voice(self.voice(&path, range)?),
             Job::Calibrate(i, known, unknown) => {
                 let mut voices = |paths: Vec<PathBuf>| {
                     paths
@@ -165,14 +167,14 @@ impl Worker {
                         .map(|p| self.voice(p, None))
                         .collect::<Result<Vec<_>>>()
                 };
-                Event::Calibration(i, voices(known)?, voices(unknown)?)
+                Outcome::Calibration(i, voices(known)?, voices(unknown)?)
             }
             Job::Learn(i, path, known, unknown) => {
                 // Turns too short or silent to embed are skipped rather than failing the batch.
                 let mut voices = |ranges: Vec<(usize, usize)>| -> Result<Vec<Vec<f32>>> {
                     Ok(self.voices(&path, &ranges)?.into_iter().flatten().collect())
                 };
-                Event::Learned(i, voices(known)?, voices(unknown)?)
+                Outcome::Learned(i, voices(known)?, voices(unknown)?)
             }
             Job::Remove(model) => {
                 if let Some(m) = model {
@@ -182,10 +184,10 @@ impl Worker {
                     self.speaker = None;
                     fs::remove_file(speaker::path(&self.root))?;
                 }
-                Event::Removed
+                Outcome::Removed
             }
         };
-        self.tx.send(event)?;
+        self.tx.send(Event::Done(outcome))?;
         Ok(())
     }
 }
@@ -203,7 +205,7 @@ impl Jobs {
             };
             for job in jobs {
                 if let Err(err) = worker.handle(job) {
-                    let _ = worker.tx.send(Event::Error(err.to_string()));
+                    let _ = worker.tx.send(Event::Done(Outcome::Error(err.to_string())));
                 }
             }
         });
@@ -217,7 +219,76 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::c_char;
     use voice_scribe::notes::{Choice, publish};
+
+    #[test]
+    fn each_request_ends_in_one_event() -> Result<()> {
+        unsafe extern "C" fn action(_: i32, _: *const c_char, _: f64) {}
+        unsafe extern "C" fn poll(_: *mut u8, _: usize) -> usize {
+            0
+        }
+        unsafe extern "C" fn decode(_: *const c_char, _: *const c_char) -> f64 {
+            -1.
+        }
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let (s, _) = load(root)?;
+        let source = root.join("source.wav");
+        wave(&source, std::iter::repeat_n(700, RATE))?;
+        let entry = Entry::import(&s, source.clone(), None)?;
+        let id = entry.id;
+        fs::write(Model::Base.path(root), "fixture")?;
+        fs::write(speaker::path(root), "fixture")?;
+
+        let Jobs { tx, rx } =
+            Jobs::new(root.into(), Arc::new(Platform::fake(action, poll, decode)));
+        for job in [
+            Job::Calibrate(3, vec![], vec![]),
+            Job::Remove(Some(Model::Base)),
+            Job::Remove(Some(Model::Base)),
+            Job::Transcribe(Box::new(entry), vec![]),
+            Job::Voice(source.clone(), None),
+            Job::Calibrate(3, vec![source.clone()], vec![]),
+            Job::Learn(3, source, vec![(0, RATE)], vec![]),
+            Job::Remove(None),
+        ] {
+            tx.send(job)?;
+        }
+        drop(tx);
+        let events: Vec<_> = rx
+            .iter()
+            .map(|event| match event {
+                Event::Done(Outcome::Calibration(3, known, unknown)) => {
+                    assert!(known.is_empty() && unknown.is_empty());
+                    "calibration".into()
+                }
+                Event::Done(Outcome::Removed) => "removed".into(),
+                Event::Failed(failed, message) => {
+                    assert_eq!(failed, id);
+                    format!("failed: {message}")
+                }
+                Event::Done(Outcome::Error(message)) => format!("error: {message}"),
+                _ => "unexpected".into(),
+            })
+            .collect();
+        let undecodable = "Audio unavailable or unsupported";
+        assert_eq!(
+            events,
+            [
+                "calibration",
+                "removed",
+                "error: No such file or directory (os error 2)",
+                &format!("failed: {undecodable}"),
+                &format!("error: {undecodable}"),
+                &format!("error: {undecodable}"),
+                &format!("error: {undecodable}"),
+                "removed",
+            ]
+        );
+        Ok(())
+    }
+
     #[test]
     #[ignore = "Requires built macOS bridge, local models and synthetic fixtures"]
     fn offline_pipeline() -> Result<()> {
@@ -235,14 +306,16 @@ mod tests {
             jobs.submit(job);
             Ok(jobs.rx.recv_timeout(std::time::Duration::from_secs(30))?)
         };
-        let Event::Voice(whole) = request(Job::Voice(sample(0, 0), None))? else {
+        let Event::Done(Outcome::Voice(whole)) = request(Job::Voice(sample(0, 0), None))? else {
             anyhow::bail!("Dedicated sample failed")
         };
-        let Event::Voice(segment) = request(Job::Voice(sample(0, 2), Some((0, 3 * RATE))))? else {
+        let Event::Done(Outcome::Voice(segment)) =
+            request(Job::Voice(sample(0, 2), Some((0, 3 * RATE))))?
+        else {
             anyhow::bail!("Selected turn failed")
         };
         let mut profile = Profile::enroll("Synthetic", whole, true)?;
-        let Event::Calibration(0, known, unknown) = request(Job::Calibrate(
+        let Event::Done(Outcome::Calibration(0, known, unknown)) = request(Job::Calibrate(
             0,
             vec![sample(0, 1)],
             vec![sample(1, 0), sample(2, 0)],

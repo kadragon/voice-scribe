@@ -9,7 +9,7 @@ use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
 };
 use i18n::tr;
-use jobs::{Event, Job, Jobs};
+use jobs::{Event, Job, Jobs, Outcome};
 use platform::{Command, Platform, PlatformState, Status};
 use std::{
     fs,
@@ -26,7 +26,7 @@ use voice_scribe::{
     engine::*,
     library::*,
     notes::{self, Choice},
-    speaker::{self, Learning, Profile},
+    speaker::{self, Learning, Profile, Selection},
 };
 
 struct App {
@@ -372,11 +372,11 @@ impl App {
                 }
             }
             Event::Downloaded(bytes) => self.downloaded = Some(bytes),
-            other => {
+            Event::Done(outcome) => {
                 self.downloaded = None;
                 self.busy = false;
-                match other {
-                    Event::Installed(model) => {
+                match outcome {
+                    Outcome::Installed(model) => {
                         if let Some(m) = model {
                             self.settings.model = m;
                             self.configure();
@@ -387,15 +387,15 @@ impl App {
                         )
                         .into();
                     }
-                    Event::Voice(v) => self.screen.voice = Some(v),
-                    Event::Calibration(i, known, unknown) => {
+                    Outcome::Voice(v) => self.screen.enrollment.sampled(v),
+                    Outcome::Calibration(i, known, unknown) => {
                         if let Some(p) = self.settings.profiles.get_mut(i) {
                             let result = p.calibrate(&known, &unknown);
                             self.sweep_result(result);
                             self.configure();
                         }
                     }
-                    Event::Learned(i, known, unknown) => {
+                    Outcome::Learned(i, known, unknown) => {
                         if let Some(p) = self.settings.profiles.get_mut(i) {
                             match p.learn(&known, &unknown) {
                                 Ok(Learning::Updated) => self.configure(),
@@ -410,8 +410,8 @@ impl App {
                             }
                         }
                     }
-                    Event::Error(msg) => self.notice = msg,
-                    Event::Removed => {
+                    Outcome::Error(msg) => self.notice = msg,
+                    Outcome::Removed => {
                         if !self.settings.model.path(&self.root).is_file() {
                             self.settings.model = Model::ALL
                                 .into_iter()
@@ -421,7 +421,6 @@ impl App {
                         }
                         self.notice = tr("Model removed.", "모델을 삭제했습니다.").into()
                     }
-                    _ => unreachable!(),
                 }
             }
         }

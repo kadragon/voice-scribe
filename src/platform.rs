@@ -118,6 +118,16 @@ impl Platform {
             })
         }
     }
+    /// Stand-in for the native bridge, which tests cannot assume is built.
+    #[cfg(test)]
+    pub fn fake(action: Action, poll: Poll, decode: Decode) -> Self {
+        Self {
+            action,
+            poll,
+            decode,
+            _library: libloading::os::unix::Library::this().into(),
+        }
+    }
     pub fn dispatch(&self, command: Command<'_>) {
         let unused = Path::new("/");
         let (code, path, value) = match command {
@@ -225,12 +235,7 @@ mod tests {
         unsafe extern "C" fn decode(_: *const c_char, _: *const c_char) -> f64 {
             0.
         }
-        let platform = Platform {
-            action: record,
-            poll,
-            decode,
-            _library: libloading::os::unix::Library::this().into(),
-        };
+        let platform = Platform::fake(record, poll, decode);
         let journal = Path::new("/recordings/녹음.pcm");
         let audio = Path::new("/recordings/녹음.wav");
         for input in [Input::Microphone, Input::System, Input::Both, Input::Import] {
