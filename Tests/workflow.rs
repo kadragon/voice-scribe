@@ -239,7 +239,6 @@ fn transcription_result_replaces_the_transcript_only_on_success() -> Result<()> 
 
     for (phase, failed) in [
         (Phase::Recording, Phase::Recording),
-        (Phase::Interrupted, Phase::Interrupted),
         (Phase::Queued, Phase::Queued),
         (Phase::Processing, Phase::Failed),
     ] {
@@ -277,6 +276,29 @@ fn late_live_failure_keeps_a_stopped_recording_queued() -> Result<()> {
     e.fail_transcription("Local inference failed".into());
     assert_eq!(e.phase, Phase::Queued);
     assert!(e.transcribable(root));
+    assert_eq!(fs::read(e.journal())?, journal);
+    Ok(())
+}
+
+#[test]
+fn late_live_failure_keeps_the_interruption_reason() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, _) = load(root)?;
+    let mut e = Entry::new(&s);
+    let journal = vec![0; 60 * RATE * 2];
+    fs::write(e.journal(), &journal)?;
+
+    e.finish_recording(false);
+    let reason = "Audio input lost. Recoverable audio 00:01:00";
+    e.error = reason.into();
+    e.fail_transcription("Local inference failed".into());
+    e.save(root)?;
+    let reopened = load(root)?.1.remove(0);
+    assert_eq!(
+        (reopened.phase, reopened.error.as_str()),
+        (Phase::Interrupted, reason)
+    );
     assert_eq!(fs::read(e.journal())?, journal);
     Ok(())
 }

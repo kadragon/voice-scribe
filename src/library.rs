@@ -359,12 +359,12 @@ impl Entry {
 
     /// Record why transcription failed. A live failure must not end or relabel the recording,
     /// even when it arrives after the stop: only a job on finished audio runs as `Processing`.
+    /// An interrupted recording keeps its interruption reason and recoverable length.
     pub fn fail_transcription(&mut self, error: String) {
-        if !matches!(
-            self.phase,
-            Phase::Recording | Phase::Interrupted | Phase::Queued
-        ) {
-            self.phase = Phase::Failed;
+        match self.phase {
+            Phase::Interrupted => return,
+            Phase::Recording | Phase::Queued => {}
+            _ => self.phase = Phase::Failed,
         }
         self.error = error;
     }
