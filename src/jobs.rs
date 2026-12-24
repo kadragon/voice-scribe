@@ -128,9 +128,7 @@ impl Worker {
             if speaker::path(&self.root).is_file() {
                 self.speaker()?.label(&pcm, &mut e.staged, &profiles)?;
             } else {
-                for t in &mut e.staged {
-                    t.speaker = "Unknown".into();
-                }
+                speaker::label_unknown(&mut e.staged);
             }
             e.complete_transcription();
             self.tx.send(Event::Ready(Box::new(e)))?;

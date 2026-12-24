@@ -26,7 +26,7 @@ use voice_scribe::{
     engine::*,
     library::*,
     notes::{self, Choice},
-    speaker::{self, Learning, Profile},
+    speaker::{self, Learning, Profile, Selection},
 };
 
 struct App {

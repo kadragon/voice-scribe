@@ -320,21 +320,10 @@ fn write_terms(path: &Path, hints: &str) -> Result<()> {
     Ok(())
 }
 
-/// The transcript turn an enrollment started from.
+/// The transcript paragraph an enrollment started from.
 struct Origin {
     id: Uuid,
-    speaker: String,
-    /// The enrollment turn's start frame.
-    start: usize,
-    /// Frames covered by the selected paragraph.
-    span: (usize, usize),
-}
-
-/// Labels the speaker model assigns to an anonymous voice cluster.
-fn anonymous(speaker: &str) -> bool {
-    speaker
-        .strip_prefix("Speaker ")
-        .is_some_and(|n| n.parse::<usize>().is_ok())
+    selection: Selection,
 }
 
 /// Measured transcript row heights, so off-screen rows only reserve space.
@@ -369,37 +358,6 @@ impl Rows {
             *height = ui.scope(|ui| row(ui, k)).response.rect.height();
         }
     }
-}
-
-type Ranges = Vec<(usize, usize)>;
-
-/// Names every turn of the origin's speaker and returns the longest turns of that
-/// person and of other speakers, for calibration. `sampled` leaves out the origin
-/// turn when it is the profile's own enrollment sample.
-/// An anonymous cluster is renamed throughout the recording; any other label
-/// (a person's name or "Unknown") only within the selected paragraph, so
-/// correcting one wrong name leaves that person's other turns alone.
-fn claim(turns: &mut [Turn], o: &Origin, name: &str, sampled: bool) -> (Ranges, Ranges) {
-    let cluster = anonymous(&o.speaker);
-    let (mut known, mut unknown) = (vec![], vec![]);
-    for t in turns {
-        let selected =
-            t.speaker == o.speaker && (cluster || (o.span.0 <= t.start && t.end <= o.span.1));
-        if selected || t.speaker == name {
-            if !(sampled && t.start == o.start) {
-                known.push((t.start, t.end));
-            }
-            t.speaker = name.into();
-        } else if t.speaker != "Unknown" && t.speaker != o.speaker {
-            // The corrected label's remaining turns may be mislabeled too.
-            unknown.push((t.start, t.end));
-        }
-    }
-    for v in [&mut known, &mut unknown] {
-        v.sort_by_key(|&(a, b)| std::cmp::Reverse(b - a));
-        v.truncate(20);
-    }
-    (known, unknown)
 }
 
 pub struct Screen {
@@ -1294,8 +1252,8 @@ impl App {
                         format!(
                             "{} {} · {}",
                             tr("Selected turn", "선택한 발화"),
-                            clock(o.start),
-                            o.speaker
+                            clock(o.selection.sample().0),
+                            o.selection.speaker()
                         ),
                     );
                     if !self.settings.profiles.is_empty() {
@@ -1431,7 +1389,7 @@ impl App {
             return;
         };
         let e = &mut self.entries[i];
-        let (known, unknown) = claim(&mut e.turns, &o, &name, sampled);
+        let (known, unknown) = o.selection.claim(&mut e.turns, &name, sampled);
         let (path, available) = (e.audio.clone(), e.available());
         e.phase = Phase::Exporting;
         self.persist(i);
@@ -1720,12 +1678,7 @@ impl App {
                     .add_enabled(can_enroll, Button::new(tr("Enroll…", "화자 등록…")).small())
                     .clicked()
                 {
-                    // The longest turn gives the steadiest voice sample.
-                    let longest = (0..group.len())
-                        .max_by_key(|&k| group[k].end - group[k].start)
-                        .unwrap();
-                    let span = (t.start, group[group.len() - 1].end);
-                    enroll = Some((groups[g].start + longest, span));
+                    enroll = Some(Selection::paragraph(group));
                 }
             });
             let text: Vec<_> = group.iter().map(|t| t.text.trim()).collect();
@@ -1747,14 +1700,11 @@ impl App {
                 self.playing = Some(e.id);
             }
         }
-        if let Some((k, span)) = enroll {
-            let t = &e.turns[k];
-            let range = (t.start, t.end);
+        if let Some(selection) = enroll {
+            let range = selection.sample();
             self.screen.origin = Some(Origin {
                 id: e.id,
-                speaker: t.speaker.clone(),
-                start: t.start,
-                span,
+                selection,
             });
             let path = e.audio.clone();
             self.screen.open_settings(SettingsTab::Speakers);
@@ -1861,54 +1811,6 @@ mod tests {
         );
         assert_eq!(entry_actions(&e, None), EntryActions::Available);
         Ok(())
-    }
-
-    #[test]
-    fn enrolling_from_a_turn_names_that_speaker_and_collects_calibration_turns() {
-        let turn = |start: usize, len: usize, speaker: &str| Turn {
-            start,
-            end: start + len,
-            text: String::new(),
-            speaker: speaker.into(),
-        };
-        let mut turns = vec![
-            turn(0, 2, "Speaker 1"),
-            turn(10, 5, "Speaker 2"),
-            turn(20, 1, "Speaker 1"),
-            turn(30, 3, "Speaker 1"),
-            turn(40, 4, "Unknown"),
-        ];
-        let origin = Origin {
-            id: Uuid::new_v4(),
-            speaker: "Speaker 1".into(),
-            start: 0,
-            span: (0, 2),
-        };
-        let (known, unknown) = claim(&mut turns.clone(), &origin, "Kim", true);
-        assert_eq!(known, [(30, 33), (20, 21)]);
-        assert_eq!(unknown, [(10, 15)]);
-
-        // An existing profile keeps the origin turn and turns already named for it.
-        turns[1].speaker = "Kim".into();
-        let (known, unknown) = claim(&mut turns, &origin, "Kim", false);
-        let speakers: Vec<_> = turns.iter().map(|t| t.speaker.as_str()).collect();
-        assert_eq!(speakers, ["Kim", "Kim", "Kim", "Kim", "Unknown"]);
-        assert_eq!(known, [(10, 15), (30, 33), (0, 2), (20, 21)]);
-        assert!(unknown.is_empty());
-
-        // Correcting a named paragraph renames only that paragraph, and the old
-        // name's other turns are not trusted as other speakers.
-        turns[3].speaker = "Lee".into();
-        turns[1].speaker = "Park".into();
-        let correction = Origin {
-            speaker: "Kim".into(),
-            ..origin
-        };
-        let (known, unknown) = claim(&mut turns, &correction, "Lee", false);
-        let speakers: Vec<_> = turns.iter().map(|t| t.speaker.as_str()).collect();
-        assert_eq!(speakers, ["Lee", "Park", "Kim", "Lee", "Unknown"]);
-        assert_eq!(known, [(30, 33), (0, 2)]);
-        assert_eq!(unknown, [(10, 15)]);
     }
 
     #[test]
