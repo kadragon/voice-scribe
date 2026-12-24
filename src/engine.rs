@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -234,6 +234,9 @@ impl Engine {
 }
 
 pub fn wave(path: &Path, samples: impl Iterator<Item = i16>) -> Result<()> {
+    try_wave(path, samples.map(Ok))
+}
+fn try_wave(path: &Path, samples: impl Iterator<Item = std::io::Result<i16>>) -> Result<()> {
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: RATE as u32,
@@ -242,10 +245,23 @@ pub fn wave(path: &Path, samples: impl Iterator<Item = i16>) -> Result<()> {
     };
     let mut writer = hound::WavWriter::create(path, spec)?;
     for sample in samples {
-        writer.write_sample(sample)?;
+        writer.write_sample(sample?)?;
     }
     writer.finalize()?;
     Ok(())
+}
+/// Complete samples in a raw PCM file. A torn trailing byte does not count.
+pub fn pcm_frames(path: &Path) -> std::io::Result<usize> {
+    Ok(path.metadata()?.len() as usize / 2)
+}
+/// Stream a raw PCM file into a WAV without loading a long recording into memory.
+pub(crate) fn pcm_to_wave(pcm: &Path, path: &Path) -> Result<()> {
+    let mut bytes = BufReader::new(File::open(pcm)?).bytes();
+    let samples = std::iter::from_fn(|| match (bytes.next(), bytes.next()) {
+        (Some(a), Some(b)) => Some(a.and_then(|a| Ok(i16::from_le_bytes([a, b?])))),
+        _ => None,
+    });
+    try_wave(path, samples)
 }
 pub fn read_pcm(path: &Path, start: usize, end: usize) -> Result<Vec<i16>> {
     let mut f = File::open(path)?;
@@ -272,7 +288,7 @@ pub fn chunk(
     finalized: bool,
     recognize: impl FnOnce(&[i16]) -> Result<Vec<Turn>>,
 ) -> Result<Option<(usize, Vec<Turn>)>> {
-    let duration = path.metadata()?.len() as usize / 2;
+    let duration = pcm_frames(path)?;
     if start >= duration || (!finalized && !live_chunk_ready(duration, start)) {
         return Ok(None);
     }

@@ -2,8 +2,7 @@ use crate::platform::Platform;
 use anyhow::{Result, ensure};
 use chrono::{Local, TimeZone};
 use std::{
-    fs::{self, File},
-    io::{BufReader, Read},
+    fs,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -44,37 +43,6 @@ pub enum Event {
     Error(String),
     Removed,
 }
-fn finalize(e: &mut Entry) -> Result<()> {
-    let raw = e.journal();
-    let samples = BufReader::new(File::open(&raw)?);
-    ensure!(raw.metadata()?.len() > 1, "No recoverable audio");
-    let temp = tempfile::NamedTempFile::new_in(e.audio.parent().unwrap())?;
-    let mut writer = hound::WavWriter::create(
-        temp.path(),
-        hound::WavSpec {
-            channels: 1,
-            sample_rate: RATE as u32,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        },
-    )?;
-    let mut bytes = samples.bytes();
-    while let (Some(a), Some(b)) = (bytes.next(), bytes.next()) {
-        writer.write_sample(i16::from_le_bytes([a?, b?]))?;
-    }
-    writer.finalize()?;
-    if e.audio.try_exists()? {
-        ensure!(
-            fs::read(temp.path())? == fs::read(&e.audio)?,
-            "Recording path changed"
-        );
-    } else {
-        temp.persist_noclobber(&e.audio)?;
-    }
-    e.original = Some(Identity::read(&e.audio)?);
-    e.frames = raw.metadata()?.len() as usize / 2;
-    Ok(())
-}
 struct Worker {
     root: PathBuf,
     platform: Arc<Platform>,
@@ -93,7 +61,7 @@ impl Worker {
         let dir = tempfile::tempdir()?;
         let pcm = dir.path().join("sample");
         self.platform.decode(path, &pcm)?;
-        let n = pcm.metadata()?.len() as usize / 2;
+        let n = pcm_frames(&pcm)?;
         let speaker = self.speaker()?;
         Ok(ranges
             .iter()
@@ -112,7 +80,7 @@ impl Worker {
             pcm = e.journal();
         } else {
             if e.source != Input::Import && e.original.is_none() {
-                finalize(&mut e)?;
+                e.finalize_audio()?;
                 e.phase = Phase::Processing;
                 e.save(&self.root)?;
                 self.tx.send(Event::Source(Box::new(e.clone())))?;
@@ -127,7 +95,7 @@ impl Worker {
                 e.start = d.fixed_offset();
                 e.known_date = true;
             }
-            e.frames = pcm.metadata()?.len() as usize / 2;
+            e.frames = pcm_frames(&pcm)?;
             self.tx.send(Event::Source(Box::new(e.clone())))?;
         }
         let selected = e.requested_model();
@@ -250,22 +218,6 @@ impl Jobs {
 mod tests {
     use super::*;
     use voice_scribe::notes::{Choice, publish};
-    #[test]
-    fn finalized_journal_survives_restart() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let (s, _) = load(dir.path())?;
-        let mut e = Entry::new(&s);
-        fs::write(e.journal(), vec![1; RATE * 2])?;
-        finalize(&mut e)?;
-        e.original = None;
-        finalize(&mut e)?;
-        assert_eq!(e.frames, RATE);
-        assert!(e.available());
-        fs::write(&e.audio, b"other")?;
-        assert!(finalize(&mut e).is_err());
-        assert_eq!(fs::read(&e.audio)?, b"other");
-        Ok(())
-    }
     #[test]
     #[ignore = "Requires built macOS bridge, local models and synthetic fixtures"]
     fn offline_pipeline() -> Result<()> {

@@ -313,6 +313,39 @@ fn recording_end_uses_complete_journal_frames() -> Result<()> {
 }
 
 #[test]
+fn finalized_journal_survives_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (s, _) = load(dir.path())?;
+    let mut e = Entry::new(&s);
+    assert!(e.finalize_audio().is_err());
+    fs::write(e.journal(), [1])?;
+    let error = e.finalize_audio().unwrap_err().to_string();
+    assert_eq!(error, "No recoverable audio");
+    assert!(!e.audio.try_exists()?);
+
+    let samples: Vec<i16> = (0..RATE as i16).collect();
+    let mut journal: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+    journal.push(1);
+    fs::write(e.journal(), &journal)?;
+    e.finalize_audio()?;
+    let expected = dir.path().join("expected.wav");
+    wave(&expected, samples.into_iter())?;
+    assert_eq!(fs::read(&e.audio)?, fs::read(expected)?);
+    e.original = None;
+    e.finalize_audio()?;
+    assert_eq!(e.frames, RATE);
+    assert!(e.available());
+
+    fs::write(&e.audio, b"other")?;
+    let error = e.finalize_audio().unwrap_err().to_string();
+    assert_eq!(error, "Recording path changed");
+    assert_eq!(fs::read(&e.audio)?, b"other");
+    assert_eq!(fs::read(e.journal())?, journal);
+    assert_eq!(fs::read_dir(&s.recording)?.count(), 2);
+    Ok(())
+}
+
+#[test]
 fn crash_and_overlap() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

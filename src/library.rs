@@ -1,5 +1,5 @@
 use crate::{
-    engine::{Model, RATE, Turn, live_chunk_ready},
+    engine::{Model, RATE, Turn, live_chunk_ready, pcm_frames, pcm_to_wave},
     notes::{DEFAULT, Receipt},
     speaker::Profile,
 };
@@ -231,16 +231,33 @@ impl Entry {
 
     /// Only a clean stop with at least one complete PCM sample can start transcription.
     pub fn finish_recording(&mut self, clean_stop: bool) {
-        self.frames = self
-            .journal()
-            .metadata()
-            .map(|m| m.len() as usize / 2)
-            .unwrap_or_default();
+        self.frames = pcm_frames(&self.journal()).unwrap_or_default();
         self.phase = if clean_stop && self.frames > 0 {
             Phase::Queued
         } else {
             Phase::Interrupted
         };
+    }
+
+    /// Preserve the journal as the managed WAV and leave the journal in place. Repeating this
+    /// after a crash accepts an identical WAV and never replaces a different file.
+    pub fn finalize_audio(&mut self) -> Result<()> {
+        let journal = self.journal();
+        let frames = pcm_frames(&journal)?;
+        ensure!(frames > 0, "No recoverable audio");
+        let temp = tempfile::NamedTempFile::new_in(self.audio.parent().unwrap())?;
+        pcm_to_wave(&journal, temp.path())?;
+        if self.audio.try_exists()? {
+            ensure!(
+                fs::read(temp.path())? == fs::read(&self.audio)?,
+                "Recording path changed"
+            );
+        } else {
+            temp.persist_noclobber(&self.audio)?;
+        }
+        self.original = Some(Identity::read(&self.audio)?);
+        self.frames = frames;
+        Ok(())
     }
 
     pub fn usage(&self) -> u64 {
