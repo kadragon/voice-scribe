@@ -240,7 +240,7 @@ fn transcription_result_replaces_the_transcript_only_on_success() -> Result<()> 
     for (phase, failed) in [
         (Phase::Recording, Phase::Recording),
         (Phase::Interrupted, Phase::Interrupted),
-        (Phase::Queued, Phase::Failed),
+        (Phase::Queued, Phase::Queued),
         (Phase::Processing, Phase::Failed),
     ] {
         let mut e = e.clone();
@@ -261,6 +261,23 @@ fn transcription_result_replaces_the_transcript_only_on_success() -> Result<()> 
     assert_eq!((e.model, e.pending), (Model::Base, None));
     assert_eq!(e.revision, Model::Base.revision());
     assert_eq!(e.phase, Phase::Exporting);
+    Ok(())
+}
+
+#[test]
+fn late_live_failure_keeps_a_stopped_recording_queued() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, _) = load(root)?;
+    let mut e = Entry::new(&s);
+    let journal = vec![0; 60 * RATE * 2];
+    fs::write(e.journal(), &journal)?;
+
+    e.finish_recording(true);
+    e.fail_transcription("Local inference failed".into());
+    assert_eq!(e.phase, Phase::Queued);
+    assert!(e.transcribable(root));
+    assert_eq!(fs::read(e.journal())?, journal);
     Ok(())
 }
 
@@ -715,6 +732,27 @@ fn retry_transcription_resumes_or_restarts() -> Result<()> {
     let reopened = load(root)?.1.remove(0);
     assert_eq!(reopened.turns, previous);
     assert_eq!(fs::read(&reopened.audio)?, audio);
+    Ok(())
+}
+
+#[test]
+fn retry_after_no_speech_starts_over() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, _) = load(root)?;
+    let mut e = Entry::new(&s);
+    fs::write(e.journal(), vec![0; 60 * RATE * 2])?;
+    e.finish_recording(true);
+    let silent = |_: &[i16]| -> Result<Vec<Turn>> { panic!("silence reached the recognizer") };
+    while let Some((end, turns)) = chunk(&e.journal(), e.progress, true, silent)? {
+        e.record_chunk(end, turns);
+    }
+    assert_eq!((e.progress, e.staged.len()), (e.frames, 0));
+
+    e.phase = Phase::Failed;
+    e.retry(s.model);
+    assert_eq!((e.phase, e.progress), (Phase::Queued, 0));
+    assert!(chunk(&e.journal(), e.progress, true, silent)?.is_some());
     Ok(())
 }
 
