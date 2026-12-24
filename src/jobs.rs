@@ -2,8 +2,7 @@ use crate::platform::Platform;
 use anyhow::{Result, ensure};
 use chrono::{Local, TimeZone};
 use std::{
-    fs::{self, File},
-    io::{BufReader, Read},
+    fs,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -15,7 +14,7 @@ use uuid::Uuid;
 use voice_scribe::{
     engine::*,
     library::*,
-    speaker::{Profile, Speaker},
+    speaker::{self, Profile, Speaker},
 };
 
 pub struct Jobs {
@@ -44,37 +43,6 @@ pub enum Event {
     Error(String),
     Removed,
 }
-fn finalize(e: &mut Entry) -> Result<()> {
-    let raw = e.journal();
-    let samples = BufReader::new(File::open(&raw)?);
-    ensure!(raw.metadata()?.len() > 1, "No recoverable audio");
-    let temp = tempfile::NamedTempFile::new_in(e.audio.parent().unwrap())?;
-    let mut writer = hound::WavWriter::create(
-        temp.path(),
-        hound::WavSpec {
-            channels: 1,
-            sample_rate: RATE as u32,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        },
-    )?;
-    let mut bytes = samples.bytes();
-    while let (Some(a), Some(b)) = (bytes.next(), bytes.next()) {
-        writer.write_sample(i16::from_le_bytes([a?, b?]))?;
-    }
-    writer.finalize()?;
-    if e.audio.try_exists()? {
-        ensure!(
-            fs::read(temp.path())? == fs::read(&e.audio)?,
-            "Recording path changed"
-        );
-    } else {
-        temp.persist_noclobber(&e.audio)?;
-    }
-    e.original = Some(Identity::read(&e.audio)?);
-    e.frames = raw.metadata()?.len() as usize / 2;
-    Ok(())
-}
 struct Worker {
     root: PathBuf,
     platform: Arc<Platform>,
@@ -93,7 +61,7 @@ impl Worker {
         let dir = tempfile::tempdir()?;
         let pcm = dir.path().join("sample");
         self.platform.decode(path, &pcm)?;
-        let n = pcm.metadata()?.len() as usize / 2;
+        let n = pcm_frames(&pcm)?;
         let speaker = self.speaker()?;
         Ok(ranges
             .iter()
@@ -112,7 +80,7 @@ impl Worker {
             pcm = e.journal();
         } else {
             if e.source != Input::Import && e.original.is_none() {
-                finalize(&mut e)?;
+                e.finalize_audio()?;
                 e.phase = Phase::Processing;
                 e.save(&self.root)?;
                 self.tx.send(Event::Source(Box::new(e.clone())))?;
@@ -127,10 +95,10 @@ impl Worker {
                 e.start = d.fixed_offset();
                 e.known_date = true;
             }
-            e.frames = pcm.metadata()?.len() as usize / 2;
+            e.frames = pcm_frames(&pcm)?;
             self.tx.send(Event::Source(Box::new(e.clone())))?;
         }
-        let selected = e.pending.unwrap_or(e.model);
+        let selected = e.requested_model();
         ensure!(
             selected.path(&self.root).is_file(),
             "Install the selected model and retry"
@@ -146,9 +114,8 @@ impl Worker {
         while let Some((end, turns)) = chunk(&pcm, e.progress, !live, |data| {
             engine.recognize(data, &e.language, &e.hints)
         })? {
-            e.progress = end;
             self.tx.send(Event::Progress(e.id, end, turns.clone()))?;
-            e.staged.extend(turns);
+            e.record_chunk(end, turns);
             if live {
                 break;
             }
@@ -158,18 +125,14 @@ impl Worker {
                 !e.staged.is_empty(),
                 "No speech detected. Check the source."
             );
-            if self.root.join("speaker.onnx").is_file() {
+            if speaker::path(&self.root).is_file() {
                 self.speaker()?.label(&pcm, &mut e.staged, &profiles)?;
             } else {
                 for t in &mut e.staged {
                     t.speaker = "Unknown".into();
                 }
             }
-            e.turns = std::mem::take(&mut e.staged);
-            e.model = selected;
-            e.revision = selected.revision().into();
-            e.pending = None;
-            e.phase = Phase::Exporting;
+            e.complete_transcription();
             self.tx.send(Event::Ready(Box::new(e)))?;
         }
         Ok(())
@@ -190,7 +153,7 @@ impl Worker {
                 if let Some(m) = model {
                     m.install(&self.root, progress)?;
                 } else {
-                    voice_scribe::speaker::install(&self.root, progress)?;
+                    speaker::install(&self.root, progress)?;
                 }
                 Event::Installed(model)
             }
@@ -217,7 +180,7 @@ impl Worker {
                     fs::remove_file(m.path(&self.root))?;
                 } else {
                     self.speaker = None;
-                    fs::remove_file(self.root.join("speaker.onnx"))?;
+                    fs::remove_file(speaker::path(&self.root))?;
                 }
                 Event::Removed
             }
@@ -255,22 +218,6 @@ impl Jobs {
 mod tests {
     use super::*;
     use voice_scribe::notes::{Choice, publish};
-    #[test]
-    fn finalized_journal_survives_restart() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let (s, _) = load(dir.path())?;
-        let mut e = Entry::new(&s);
-        fs::write(e.journal(), vec![1; RATE * 2])?;
-        finalize(&mut e)?;
-        e.original = None;
-        finalize(&mut e)?;
-        assert_eq!(e.frames, RATE);
-        assert!(e.available());
-        fs::write(&e.audio, b"other")?;
-        assert!(finalize(&mut e).is_err());
-        assert_eq!(fs::read(&e.audio)?, b"other");
-        Ok(())
-    }
     #[test]
     #[ignore = "Requires built macOS bridge, local models and synthetic fixtures"]
     fn offline_pipeline() -> Result<()> {

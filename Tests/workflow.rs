@@ -184,6 +184,87 @@ fn chunk_readiness_at_live_boundary_and_finalized_tail() -> Result<()> {
 }
 
 #[test]
+fn transcription_takes_ready_entries_only() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, _) = load(root)?;
+    let mut e = Entry::new(&s);
+    e.progress = 26 * RATE;
+    e.frames = e.progress + 28 * RATE;
+    assert!(!e.transcribable(root), "live chunk without a model");
+    fs::write(s.model.path(root), b"model fixture")?;
+    assert!(e.transcribable(root));
+    e.frames -= 1;
+    assert!(!e.transcribable(root), "partial live chunk");
+    e.frames += 1;
+    e.error = "Local inference failed".into();
+    assert!(!e.transcribable(root), "live failure");
+
+    // Finished audio is taken without a model so that the worker reports what is missing.
+    fs::remove_file(s.model.path(root))?;
+    e.frames = 0;
+    for (phase, ready) in [
+        (Phase::Queued, true),
+        (Phase::Processing, true),
+        (Phase::Interrupted, false),
+        (Phase::Exporting, false),
+        (Phase::Conflict, false),
+        (Phase::Complete, false),
+        (Phase::Failed, false),
+    ] {
+        e.phase = phase;
+        assert_eq!(e.transcribable(root), ready, "{phase:?}");
+        e.trash = true;
+        assert!(!e.transcribable(root), "trashed {phase:?}");
+        e.trash = false;
+    }
+    Ok(())
+}
+
+#[test]
+fn transcription_result_replaces_the_transcript_only_on_success() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_, mut e) = fixture(dir.path())?;
+    let previous = e.turns.clone();
+    let chunk = |text: &str| {
+        vec![Turn {
+            text: text.into(),
+            ..Turn::default()
+        }]
+    };
+    e.retry(Model::Base);
+    e.record_chunk(RATE, chunk("First chunk"));
+    e.record_chunk(2 * RATE, chunk("Second chunk"));
+    assert_eq!((e.progress, &e.turns), (2 * RATE, &previous));
+
+    for (phase, failed) in [
+        (Phase::Recording, Phase::Recording),
+        (Phase::Interrupted, Phase::Interrupted),
+        (Phase::Queued, Phase::Failed),
+        (Phase::Processing, Phase::Failed),
+    ] {
+        let mut e = e.clone();
+        e.phase = phase;
+        e.fail_transcription("Local inference failed".into());
+        assert_eq!(
+            (e.phase, e.error.as_str()),
+            (failed, "Local inference failed")
+        );
+        assert_eq!((e.pending, &e.turns), (Some(Model::Base), &previous));
+        assert_eq!((e.progress, e.staged.len()), (2 * RATE, 2));
+    }
+
+    e.complete_transcription();
+    let texts: Vec<_> = e.turns.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(texts, ["First chunk", "Second chunk"]);
+    assert!(e.staged.is_empty());
+    assert_eq!((e.model, e.pending), (Model::Base, None));
+    assert_eq!(e.revision, Model::Base.revision());
+    assert_eq!(e.phase, Phase::Exporting);
+    Ok(())
+}
+
+#[test]
 fn recording_end_uses_complete_journal_frames() -> Result<()> {
     for (journal, frames, progress, stopped_phase) in [
         (None, 0, 0, Phase::Interrupted),
@@ -232,6 +313,39 @@ fn recording_end_uses_complete_journal_frames() -> Result<()> {
 }
 
 #[test]
+fn finalized_journal_survives_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (s, _) = load(dir.path())?;
+    let mut e = Entry::new(&s);
+    assert!(e.finalize_audio().is_err());
+    fs::write(e.journal(), [1])?;
+    let error = e.finalize_audio().unwrap_err().to_string();
+    assert_eq!(error, "No recoverable audio");
+    assert!(!e.audio.try_exists()?);
+
+    let samples: Vec<i16> = (0..RATE as i16).collect();
+    let mut journal: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+    journal.push(1);
+    fs::write(e.journal(), &journal)?;
+    e.finalize_audio()?;
+    let expected = dir.path().join("expected.wav");
+    wave(&expected, samples.into_iter())?;
+    assert_eq!(fs::read(&e.audio)?, fs::read(expected)?);
+    e.original = None;
+    e.finalize_audio()?;
+    assert_eq!(e.frames, RATE);
+    assert!(e.available());
+
+    fs::write(&e.audio, b"other")?;
+    let error = e.finalize_audio().unwrap_err().to_string();
+    assert_eq!(error, "Recording path changed");
+    assert_eq!(fs::read(&e.audio)?, b"other");
+    assert_eq!(fs::read(e.journal())?, journal);
+    assert_eq!(fs::read_dir(&s.recording)?.count(), 2);
+    Ok(())
+}
+
+#[test]
 fn crash_and_overlap() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -259,8 +373,7 @@ fn crash_and_overlap() -> Result<()> {
         })
         .collect())
     })? {
-        e.progress = end;
-        e.staged.extend(words);
+        e.record_chunk(end, words);
         e.save(root)?;
         e = load(root)?.1.remove(0);
     }
