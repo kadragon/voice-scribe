@@ -24,6 +24,9 @@ bash scripts/cargo.sh test --locked
 swift test --disable-automatic-resolution
 ```
 
+If `cmake` is not installed, prefix the Rust test command to use a temporary copy:
+`uv run --no-project --with cmake bash scripts/cargo.sh test --locked`.
+
 For changes across the bridge, run both suites. For a packaged build, follow
 [Build from source](README.md#build-from-source).
 
