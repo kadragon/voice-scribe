@@ -1146,7 +1146,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(tr("WeSpeaker · speaker labels", "WeSpeaker · 화자 구분"));
             muted(ui, "27 MB · Apache-2.0");
-            let installed = self.root.join("speaker.onnx").exists();
+            let installed = speaker::path(&self.root).exists();
             if ui
                 .add_enabled(
                     !self.busy && self.processing.is_none(),
@@ -1276,80 +1276,77 @@ impl App {
         );
         let mut saved = None;
         let mut existing = None;
-        ui.add_enabled_ui(
-            !self.busy && self.root.join("speaker.onnx").exists(),
-            |ui| {
-                if ui
-                    .button(tr("Choose a dedicated sample…", "등록용 음성 파일 선택…"))
-                    .clicked()
-                    && let Some(path) = audio().pick_file()
-                {
-                    self.screen.voice = None;
-                    self.screen.origin = None;
-                    self.screen.consent = false;
-                    self.submit(Job::Voice(path, None));
-                }
-                if self.screen.voice.is_some() {
-                    if let Some(o) = &self.screen.origin {
-                        muted(
-                            ui,
-                            format!(
-                                "{} {} · {}",
-                                tr("Selected turn", "선택한 발화"),
-                                clock(o.start),
-                                o.speaker
-                            ),
-                        );
-                        if !self.settings.profiles.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                muted(ui, tr("Existing speaker:", "기존 화자로 지정:"));
-                                for (k, p) in self.settings.profiles.iter().enumerate() {
-                                    if ui.button(&p.name).clicked() {
-                                        existing = Some(k);
-                                    }
-                                }
-                            });
-                            muted(ui, tr("Or save as a new speaker:", "또는 새 화자로 등록:"));
-                        }
-                    }
-                    ui.add(
-                        TextEdit::singleline(&mut self.screen.name)
-                            .hint_text(tr("Speaker name", "화자 이름")),
-                    );
-                    ui.checkbox(
-                        &mut self.screen.consent,
-                        tr(
-                            "The speaker consents to local voice recognition.",
-                            "화자가 이 Mac에서의 음성 식별에 동의했습니다.",
+        ui.add_enabled_ui(!self.busy && speaker::path(&self.root).exists(), |ui| {
+            if ui
+                .button(tr("Choose a dedicated sample…", "등록용 음성 파일 선택…"))
+                .clicked()
+                && let Some(path) = audio().pick_file()
+            {
+                self.screen.voice = None;
+                self.screen.origin = None;
+                self.screen.consent = false;
+                self.submit(Job::Voice(path, None));
+            }
+            if self.screen.voice.is_some() {
+                if let Some(o) = &self.screen.origin {
+                    muted(
+                        ui,
+                        format!(
+                            "{} {} · {}",
+                            tr("Selected turn", "선택한 발화"),
+                            clock(o.start),
+                            o.speaker
                         ),
                     );
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                self.screen.consent && !self.screen.name.trim().is_empty(),
-                                primary(tr("Save profile", "프로필 저장")),
-                            )
-                            .clicked()
-                        {
-                            saved = Profile::enroll(
-                                &self.screen.name,
-                                self.screen.voice.take().unwrap(),
-                                self.screen.consent,
-                            )
-                            .ok();
-                            self.screen.name.clear();
-                            self.screen.consent = false;
-                        }
-                        if ui.button(tr("Cancel", "취소")).clicked() {
-                            self.screen.voice = None;
-                            self.screen.origin = None;
-                            self.screen.name.clear();
-                            self.screen.consent = false;
-                        }
-                    });
+                    if !self.settings.profiles.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            muted(ui, tr("Existing speaker:", "기존 화자로 지정:"));
+                            for (k, p) in self.settings.profiles.iter().enumerate() {
+                                if ui.button(&p.name).clicked() {
+                                    existing = Some(k);
+                                }
+                            }
+                        });
+                        muted(ui, tr("Or save as a new speaker:", "또는 새 화자로 등록:"));
+                    }
                 }
-            },
-        );
+                ui.add(
+                    TextEdit::singleline(&mut self.screen.name)
+                        .hint_text(tr("Speaker name", "화자 이름")),
+                );
+                ui.checkbox(
+                    &mut self.screen.consent,
+                    tr(
+                        "The speaker consents to local voice recognition.",
+                        "화자가 이 Mac에서의 음성 식별에 동의했습니다.",
+                    ),
+                );
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            self.screen.consent && !self.screen.name.trim().is_empty(),
+                            primary(tr("Save profile", "프로필 저장")),
+                        )
+                        .clicked()
+                    {
+                        saved = Profile::enroll(
+                            &self.screen.name,
+                            self.screen.voice.take().unwrap(),
+                            self.screen.consent,
+                        )
+                        .ok();
+                        self.screen.name.clear();
+                        self.screen.consent = false;
+                    }
+                    if ui.button(tr("Cancel", "취소")).clicked() {
+                        self.screen.voice = None;
+                        self.screen.origin = None;
+                        self.screen.name.clear();
+                        self.screen.consent = false;
+                    }
+                });
+            }
+        });
         if let Some(p) = saved {
             self.enroll(p);
         } else if let Some(k) = existing {
@@ -1705,7 +1702,7 @@ impl App {
             }
         }
         ui.separator();
-        let can_enroll = available && !self.busy && self.root.join("speaker.onnx").is_file();
+        let can_enroll = available && !self.busy && speaker::path(&self.root).is_file();
         let groups = paragraphs(&e.turns);
         let mut rows = std::mem::take(&mut self.screen.rows);
         rows.show(ui, e.id, false, groups.len(), |ui, g| {

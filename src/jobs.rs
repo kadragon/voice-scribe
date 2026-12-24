@@ -14,7 +14,7 @@ use uuid::Uuid;
 use voice_scribe::{
     engine::*,
     library::*,
-    speaker::{Profile, Speaker},
+    speaker::{self, Profile, Speaker},
 };
 
 pub struct Jobs {
@@ -125,7 +125,7 @@ impl Worker {
                 !e.staged.is_empty(),
                 "No speech detected. Check the source."
             );
-            if self.root.join("speaker.onnx").is_file() {
+            if speaker::path(&self.root).is_file() {
                 self.speaker()?.label(&pcm, &mut e.staged, &profiles)?;
             } else {
                 for t in &mut e.staged {
@@ -153,7 +153,7 @@ impl Worker {
                 if let Some(m) = model {
                     m.install(&self.root, progress)?;
                 } else {
-                    voice_scribe::speaker::install(&self.root, progress)?;
+                    speaker::install(&self.root, progress)?;
                 }
                 Event::Installed(model)
             }
@@ -180,7 +180,7 @@ impl Worker {
                     fs::remove_file(m.path(&self.root))?;
                 } else {
                     self.speaker = None;
-                    fs::remove_file(self.root.join("speaker.onnx"))?;
+                    fs::remove_file(speaker::path(&self.root))?;
                 }
                 Event::Removed
             }

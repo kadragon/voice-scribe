@@ -36,47 +36,74 @@ impl Model {
             Self::Base => "148 MB · ~1 GB RAM · MIT",
         }
     }
-    pub fn revision(self) -> &'static str {
+    fn weights(self) -> Weights {
         match self {
-            Self::Cohere => "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
-            Self::Small => "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
-            Self::Base => "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+            Self::Cohere => Weights {
+                file: "cohere.bin",
+                url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q4_K_M.gguf",
+                sha256: "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
+                mismatch: "Checksum mismatch",
+            },
+            Self::Small => Weights {
+                file: "small.bin",
+                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+                sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+                mismatch: "Checksum mismatch",
+            },
+            Self::Base => Weights {
+                file: "base.bin",
+                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+                sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+                mismatch: "Checksum mismatch",
+            },
         }
     }
+    pub fn revision(self) -> &'static str {
+        self.weights().sha256
+    }
     pub fn path(self, root: &Path) -> PathBuf {
-        root.join(match self {
-            Self::Cohere => "cohere.bin",
-            Self::Small => "small.bin",
-            Self::Base => "base.bin",
-        })
+        self.weights().path(root)
     }
     pub fn verify(self, path: &Path) -> Result<()> {
+        self.weights().verify(path)
+    }
+    pub fn install(self, root: &Path, progress: impl FnMut(u64)) -> Result<()> {
+        self.weights().install(root, progress)
+    }
+}
+
+/// A model file the app downloads. It becomes active only once its contents match the pinned hash.
+pub(crate) struct Weights {
+    pub file: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    /// Error shown when the contents differ from `sha256`.
+    pub mismatch: &'static str,
+}
+impl Weights {
+    pub fn path(&self, root: &Path) -> PathBuf {
+        root.join(self.file)
+    }
+    pub fn verify(&self, path: &Path) -> Result<()> {
         let mut hasher = Sha256::new();
         std::io::copy(&mut File::open(path)?, &mut hasher)?;
         ensure!(
-            format!("{:x}", hasher.finalize()) == self.revision(),
-            "Checksum mismatch"
+            format!("{:x}", hasher.finalize()) == self.sha256,
+            self.mismatch
         );
         Ok(())
     }
-    pub fn install(self, root: &Path, progress: impl FnMut(u64)) -> Result<()> {
-        let url = match self {
-            Self::Cohere => {
-                "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q4_K_M.gguf"
-            }
-            Self::Small => {
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"
-            }
-            Self::Base => "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
-        };
-        let temp = download(root, url, progress)?;
+    pub fn install(&self, root: &Path, progress: impl FnMut(u64)) -> Result<()> {
+        self.activate(download(root, self.url, progress)?, root)
+    }
+    fn activate(&self, temp: tempfile::NamedTempFile, root: &Path) -> Result<()> {
         self.verify(temp.path())?;
         temp.persist_noclobber(self.path(root))?;
         Ok(())
     }
 }
 
-pub(crate) fn download(
+fn download(
     root: &Path,
     url: &str,
     mut progress: impl FnMut(u64),
@@ -352,4 +379,40 @@ pub fn chunk(
         }
     }
     Ok(Some((end, turns)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, io::Write};
+
+    #[test]
+    fn weights_activate_only_verified_files_without_replacing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let weights = Weights {
+            file: "fixture.bin",
+            url: "",
+            // SHA-256 of "abc", from FIPS 180-2.
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            mismatch: "Fixture mismatch",
+        };
+        let downloaded = |contents: &[u8]| -> Result<tempfile::NamedTempFile> {
+            let mut temp = tempfile::NamedTempFile::new_in(root)?;
+            temp.write_all(contents)?;
+            Ok(temp)
+        };
+        let error = weights.activate(downloaded(b"abd")?, root).unwrap_err();
+        assert_eq!(error.to_string(), "Fixture mismatch");
+        assert_eq!(fs::read_dir(root)?.count(), 0);
+
+        weights.activate(downloaded(b"abc")?, root)?;
+        assert_eq!(fs::read(root.join("fixture.bin"))?, b"abc");
+
+        fs::write(weights.path(root), b"existing")?;
+        assert!(weights.activate(downloaded(b"abc")?, root).is_err());
+        assert_eq!(fs::read(weights.path(root))?, b"existing");
+        assert_eq!(fs::read_dir(root)?.count(), 1);
+        Ok(())
+    }
 }

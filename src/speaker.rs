@@ -1,9 +1,8 @@
-use crate::engine::{RATE, Turn, read_pcm};
+use crate::engine::{RATE, Turn, Weights, read_pcm};
 use anyhow::{Result, ensure};
 use diarization::embed::EmbedModel;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::{fs::File, path::Path};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Profile {
@@ -82,31 +81,24 @@ impl Profile {
             .then(|| p.name.clone())
     }
 }
-const HASH: &str = "f23f04aa9d0f6b8b0a28de016d226dcbe92d7461a6e58045401acfbed623838a";
-fn verify(path: &Path) -> Result<()> {
-    let mut h = Sha256::new();
-    std::io::copy(&mut File::open(path)?, &mut h)?;
-    ensure!(
-        format!("{:x}", h.finalize()) == HASH,
-        "Speaker model checksum failed"
-    );
-    Ok(())
+const WEIGHTS: Weights = Weights {
+    file: "speaker.onnx",
+    url: "https://huggingface.co/FinDIT-Studio/dia-models/resolve/6eef479c954ec180e79cee316af2f16d5f7720bd/wespeaker_resnet34_lm.onnx",
+    sha256: "f23f04aa9d0f6b8b0a28de016d226dcbe92d7461a6e58045401acfbed623838a",
+    mismatch: "Speaker model checksum failed",
+};
+/// Where the speaker model is installed.
+pub fn path(root: &Path) -> PathBuf {
+    WEIGHTS.path(root)
 }
 pub fn install(root: &Path, progress: impl FnMut(u64)) -> Result<()> {
-    let temp = crate::engine::download(
-        root,
-        "https://huggingface.co/FinDIT-Studio/dia-models/resolve/6eef479c954ec180e79cee316af2f16d5f7720bd/wespeaker_resnet34_lm.onnx",
-        progress,
-    )?;
-    verify(temp.path())?;
-    temp.persist_noclobber(root.join("speaker.onnx"))?;
-    Ok(())
+    WEIGHTS.install(root, progress)
 }
 pub struct Speaker(EmbedModel);
 impl Speaker {
     pub fn open(root: &Path) -> Result<Self> {
-        let path = root.join("speaker.onnx");
-        verify(&path)?;
+        let path = path(root);
+        WEIGHTS.verify(&path)?;
         Ok(Self(EmbedModel::from_file(path)?))
     }
     pub fn voice(&mut self, samples: &[i16]) -> Result<Vec<f32>> {
