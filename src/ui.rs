@@ -1463,15 +1463,15 @@ impl App {
             return;
         };
         let e = &mut self.entries[i];
-        let (known, named, unknown) =
-            o.selection
-                .claim(&mut e.turns, &self.settings.profiles, profile, sampled);
+        let samples = o
+            .selection
+            .claim(&mut e.turns, &self.settings.profiles, profile, sampled);
         let (path, available) = (e.audio.clone(), e.available());
         e.phase = Phase::Exporting;
         self.persist(i);
         self.publish(i, Choice::Auto);
         if available {
-            self.submit(Job::Learn(profile, path, known, named, unknown));
+            self.submit(Job::Learn(profile, path, samples));
         }
     }
 

@@ -25,6 +25,36 @@ pub enum Learning {
     KeptPrevious,
 }
 
+/// Samples from one recording to calibrate a profile with, first as the frames of turns, then
+/// as their voices. `Selection::claim` groups them and `Profile::learn` decides which count.
+#[derive(Debug, Default, PartialEq)]
+pub struct Samples<T> {
+    /// The person's own.
+    pub known: Vec<T>,
+    /// Those that only carry the person's name, so the voice has to be checked.
+    pub named: Vec<T>,
+    /// Other speakers'.
+    pub unknown: Vec<T>,
+}
+impl<T: Clone> Samples<T> {
+    /// Replaces each sample with its voice. `embed` gets all of them in one call, so the
+    /// recording is decoded once. A sample too short or silent to embed is left out.
+    pub fn voices<V>(
+        self,
+        embed: impl FnOnce(&[T]) -> Result<Vec<Result<V>>>,
+    ) -> Result<Samples<V>> {
+        let groups = [self.known, self.named, self.unknown];
+        let mut voices = embed(&groups.concat())?.into_iter();
+        let [known, named, unknown] =
+            groups.map(|g| voices.by_ref().take(g.len()).flatten().collect());
+        Ok(Samples {
+            known,
+            named,
+            unknown,
+        })
+    }
+}
+
 /// Least similarity of two samples that may be one person's voice.
 const SAME_VOICE: f32 = 0.45;
 
@@ -82,14 +112,22 @@ impl Profile {
         Ok(())
     }
 
-    /// A single recording may lack enough distinct voices to replace a working calibration.
-    pub fn learn(&mut self, known: &[Vec<f32>], unknown: &[Vec<f32>]) -> Result<Learning> {
-        match self.calibration_threshold(known, unknown) {
+    /// Calibrates one of `profiles` from the voices in a recording. A single recording may
+    /// lack enough distinct voices to replace a working calibration.
+    pub fn learn(
+        profiles: &mut [Self],
+        profile: usize,
+        samples: Samples<Vec<f32>>,
+    ) -> Result<Learning> {
+        let mut known = samples.known;
+        known.extend(Self::confirm(profiles, profile, samples.named));
+        let person = &mut profiles[profile];
+        match person.calibration_threshold(&known, &samples.unknown) {
             Ok(threshold) => {
-                self.threshold = Some(threshold);
+                person.threshold = Some(threshold);
                 Ok(Learning::Updated)
             }
-            Err(_) if self.threshold.is_some() => Ok(Learning::KeptPrevious),
+            Err(_) if person.threshold.is_some() => Ok(Learning::KeptPrevious),
             Err(error) => Err(error),
         }
     }
@@ -97,7 +135,7 @@ impl Profile {
     /// Keeps the voices of turns that only carry this profile's name when they can be this
     /// person's: similar enough to calibrate from, and no more similar to another profile.
     /// The others may be left from a deleted or renamed profile of the same name.
-    pub fn confirm(profiles: &[Self], profile: usize, named: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    fn confirm(profiles: &[Self], profile: usize, named: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
         let mut voices = named;
         voices.retain(|voice| {
             let score = similarity(&profiles[profile].voice, voice);
@@ -206,9 +244,6 @@ pub fn label_unknown(turns: &mut [Turn]) {
     }
 }
 
-/// Turns as start and end frames.
-pub type Ranges = Vec<(usize, usize)>;
-
 /// One speaker's transcript paragraph, picked to give that speaker a name.
 pub struct Selection {
     /// The longest turn, which gives the steadiest voice sample.
@@ -234,17 +269,16 @@ impl Selection {
         (self.turn.start, self.turn.end)
     }
 
-    /// Names every turn of the selected speaker after `profile` and returns the longest
-    /// turns for calibration: that person's, those that only carry the person's name, and
-    /// other speakers'. `sampled` leaves out the sample turn when it is the profile's own
-    /// enrollment sample.
+    /// Names every turn of the selected speaker after `profile` and returns the start and end
+    /// frames of the longest turns to calibrate it with. `sampled` leaves out the sample turn
+    /// when it is the profile's own enrollment sample.
     /// An anonymous cluster is renamed throughout the recording; any other label
     /// (a person's name or an unknown voice) only within the selected paragraph, so
     /// correcting one wrong name leaves that person's other turns alone.
     /// A turn linked to a profile is only that profile's sample, whatever its name.
     /// An unlinked turn that already carries the name may have been named by hand for this
-    /// person or left from an earlier profile, so its voice has to be checked with
-    /// `Profile::confirm`. It is not returned at all in two cases:
+    /// person or left from an earlier profile, so its voice has to be checked. It is not
+    /// returned at all in two cases:
     /// - When another profile has the same name, it may be either person's. A profile
     ///   enrolled just now (`sampled`) cannot have named it, so for that one it counts as
     ///   another speaker's.
@@ -256,7 +290,7 @@ impl Selection {
         profiles: &[Profile],
         profile: usize,
         sampled: bool,
-    ) -> (Ranges, Ranges, Ranges) {
+    ) -> Samples<(usize, usize)> {
         let person = &profiles[profile];
         let name = person.label();
         let id = person.id();
@@ -306,7 +340,11 @@ impl Selection {
             v.sort_by_key(|&(a, b)| std::cmp::Reverse(b - a));
             v.truncate(20);
         }
-        (known, named, unknown)
+        Samples {
+            known,
+            named,
+            unknown,
+        }
     }
 }
 const WEIGHTS: Weights = Weights {
@@ -399,7 +437,7 @@ mod tests {
                 turn(10, 5, "Speaker 2"),
                 turn(20, 3, "Speaker 2"),
             ];
-            let (known, _, unknown) = Selection::paragraph(&turns[1..2]).claim(
+            let Samples { known, unknown, .. } = Selection::paragraph(&turns[1..2]).claim(
                 &mut turns,
                 std::slice::from_ref(&person),
                 0,
@@ -432,7 +470,7 @@ mod tests {
 
         // Turns without a recognizable voice are no one's samples either.
         let mut turns = vec![turn(0, 2, "Unknown"), turn(10, 5, "Speaker 1")];
-        let (known, _, _) =
+        let Samples { known, .. } =
             Selection::paragraph(&turns[1..]).claim(&mut turns, &[profile("Unknown")], 0, true);
         assert!(known.is_empty());
         assert_eq!(turns[0].speaker, "Unknown");
@@ -450,8 +488,11 @@ mod tests {
             turn(20, 4, "Park"),
         ];
         let mut turns = stored.clone();
-        let (known, named, unknown) =
-            Selection::paragraph(&turns[2..3]).claim(&mut turns, &[lee], 0, false);
+        let Samples {
+            known,
+            named,
+            unknown,
+        } = Selection::paragraph(&turns[2..3]).claim(&mut turns, &[lee], 0, false);
         assert_eq!(turns[2].speaker, "Lee");
         assert_eq!(known, [(10, 15)]);
         assert_eq!(named, [(0, 3), (3, 5)]);
@@ -475,7 +516,7 @@ mod tests {
         assert_eq!(paragraphs(&turns), [0..1, 1..2, 2..3]);
         let shown = Selection::paragraph(&turns[..1]);
         assert_eq!(shown.speaker(), "Speaker 1 (profile)");
-        let (_, named, unknown) =
+        let Samples { named, unknown, .. } =
             Selection::paragraph(&turns[2..]).claim(&mut turns, &[person], 0, false);
         assert_eq!(turns[2].speaker, "Speaker 1 (profile)");
         assert_eq!(named, [(0, 3)]);
@@ -523,14 +564,18 @@ mod tests {
             let selection = Selection::paragraph(&turns[1..2]);
 
             // The turns named before a new profile existed belong to the other person.
-            let (known, _, unknown) = selection.claim(&mut turns.clone(), &profiles, 1, true);
+            let Samples { known, unknown, .. } =
+                selection.claim(&mut turns.clone(), &profiles, 1, true);
             assert_eq!(known, [(20, 23)]);
             assert_eq!(unknown, [(0, 9), (30, 34)]);
 
             // For an existing profile they may be either person's, so they are no samples.
             for k in [0, 1] {
-                let (known, named, unknown) =
-                    selection.claim(&mut turns.clone(), &profiles, k, false);
+                let Samples {
+                    known,
+                    named,
+                    unknown,
+                } = selection.claim(&mut turns.clone(), &profiles, k, false);
                 assert_eq!(known, [(10, 15), (20, 23)]);
                 assert!(named.is_empty());
                 assert_eq!(unknown, [(30, 34)]);
@@ -539,7 +584,7 @@ mod tests {
             // The same holds when the picked paragraph already carries the name.
             let selection = Selection::paragraph(&turns[..1]);
             turns[1].speaker = "Kim".into();
-            let (known, _, unknown) = selection.claim(&mut turns, &profiles, 1, false);
+            let Samples { known, unknown, .. } = selection.claim(&mut turns, &profiles, 1, false);
             assert_eq!(known, [(0, 9)]);
             assert_eq!(unknown, [(30, 34), (20, 23)]);
         }
@@ -568,7 +613,7 @@ mod tests {
         // The first profile was deleted. Its turns may still be the same person's, enrolled
         // again, so they are not another speaker's samples either.
         for (sampled, expected) in [(true, vec![(20, 23)]), (false, vec![(10, 15), (20, 23)])] {
-            let (known, _, unknown) = selection.claim(
+            let Samples { known, unknown, .. } = selection.claim(
                 &mut turns.clone(),
                 std::slice::from_ref(&second),
                 0,
@@ -584,12 +629,12 @@ mod tests {
             first.name = name.into();
             let profiles = [first, second.clone()];
             let mut turns = turns.clone();
-            let (known, _, unknown) = selection.claim(&mut turns, &profiles, 1, false);
+            let Samples { known, unknown, .. } = selection.claim(&mut turns, &profiles, 1, false);
             assert_eq!(known, [(10, 15), (20, 23)]);
             assert_eq!(unknown, [(0, 9), (30, 34), (40, 42)]);
 
             // Each profile keeps its own turns as samples, even under an old name.
-            let (known, _, unknown) =
+            let Samples { known, unknown, .. } =
                 Selection::paragraph(&turns[3..4]).claim(&mut turns, &profiles, 0, false);
             assert_eq!(known, [(0, 9), (30, 34), (40, 42)]);
             assert_eq!(unknown, [(10, 15), (20, 23)]);
@@ -607,14 +652,20 @@ mod tests {
             turn(30, 4, "Kim"),
         ];
         let kim = [profile("Kim")];
-        let (known, named, unknown) =
-            Selection::paragraph(&turns[1..2]).claim(&mut turns.clone(), &kim, 0, true);
+        let Samples {
+            known,
+            named,
+            unknown,
+        } = Selection::paragraph(&turns[1..2]).claim(&mut turns.clone(), &kim, 0, true);
         assert_eq!(known, [(20, 23)]);
         assert!(named.is_empty() && unknown.is_empty());
 
         // Enrolling from a paragraph named by hand considers that name in this recording.
-        let (known, named, unknown) =
-            Selection::paragraph(&turns[..1]).claim(&mut turns.clone(), &kim, 0, true);
+        let Samples {
+            known,
+            named,
+            unknown,
+        } = Selection::paragraph(&turns[..1]).claim(&mut turns.clone(), &kim, 0, true);
         assert!(known.is_empty());
         assert_eq!(named, [(30, 34)]);
         assert_eq!(unknown, [(10, 15), (20, 23)]);
@@ -630,7 +681,7 @@ mod tests {
             turn(20, 4, "Kim"),
             turn(30, 3, "Lee"),
         ];
-        let voices = |ranges: Ranges| -> Vec<Vec<f32>> {
+        let voices = |ranges: Vec<(usize, usize)>| -> Vec<Vec<f32>> {
             let voice = |start| match start {
                 0 => vec![0.6, 0.8],
                 10 => vec![0.95, 0.1],
@@ -647,18 +698,53 @@ mod tests {
         // The first Kim is told apart by a voice unlike the second one's, or by being more
         // like that of the renamed profile.
         for mut profiles in [vec![unlike], vec![kim, renamed]] {
-            let (known, named, unknown) =
-                Selection::paragraph(&turns[1..2]).claim(&mut turns.clone(), &profiles, 0, false);
+            let Samples {
+                known,
+                named,
+                unknown,
+            } = Selection::paragraph(&turns[1..2]).claim(&mut turns.clone(), &profiles, 0, false);
             assert_eq!(known, [(10, 15)]);
             assert_eq!(named, [(0, 9), (20, 24)]);
             assert_eq!(unknown, [(30, 33)]);
-            let mut known = voices(known);
-            let named = Profile::confirm(&profiles, 0, voices(named));
-            assert_eq!(named, by_hand);
-            known.extend(named);
-            let learned = profiles[0].learn(&known, &voices(unknown)).unwrap();
+            let samples = Samples {
+                known: voices(known),
+                named: voices(named),
+                unknown: voices(unknown),
+            };
+            let mut expected = profiles[0].clone();
+            let trusted = [&samples.known[..], &by_hand].concat();
+            expected.calibrate(&trusted, &samples.unknown).unwrap();
+            let learned = Profile::learn(&mut profiles, 0, samples).unwrap();
             assert_eq!(learned, Learning::Updated);
+            assert_eq!(profiles[0].threshold, expected.threshold);
         }
+    }
+
+    #[test]
+    fn samples_keep_their_groups_when_some_cannot_be_embedded() {
+        let samples = Samples {
+            known: vec![1, 2],
+            named: vec![3],
+            unknown: vec![4, 5, 6],
+        };
+        let voices = samples.voices(|all| {
+            assert_eq!(all, [1, 2, 3, 4, 5, 6]);
+            Ok(all
+                .iter()
+                .map(|&n| {
+                    ensure!(![1, 3, 5].contains(&n), "Need a longer speech sample");
+                    Ok(n * 10)
+                })
+                .collect())
+        });
+        let expected = Samples {
+            known: vec![20],
+            named: vec![],
+            unknown: vec![40, 60],
+        };
+        assert_eq!(voices.unwrap(), expected);
+        let failed = Samples::<usize>::default().voices::<usize>(|_| anyhow::bail!("Undecodable"));
+        assert_eq!(failed.unwrap_err().to_string(), "Undecodable");
     }
 
     #[test]
@@ -673,7 +759,7 @@ mod tests {
         assert_eq!(paragraphs(&turns), [0..2, 2..3]);
 
         turns.swap(1, 2);
-        let (known, _, _) =
+        let Samples { known, .. } =
             Selection::paragraph(&turns[..1]).claim(&mut turns, &profiles, 0, false);
         assert_eq!(known, [(0, 2)]);
         assert_eq!(turns[1].profile, Some(profiles[1].id()));
@@ -713,8 +799,11 @@ mod tests {
             ];
             profiles[0].mark(&mut turns[0]);
             profiles[1].mark(&mut turns[1]);
-            let (known, named, unknown) =
-                Selection::paragraph(&turns[2..]).claim(&mut turns, &profiles, 1, false);
+            let Samples {
+                known,
+                named,
+                unknown,
+            } = Selection::paragraph(&turns[2..]).claim(&mut turns, &profiles, 1, false);
             // A link that two profiles share leaves only the name to go by.
             if profiles[0].id.is_some() {
                 assert_eq!(known, [(10, 15), (20, 23)]);
@@ -737,13 +826,18 @@ mod tests {
             turn(40, 4, "Unknown"),
         ];
         let selection = Selection::paragraph(&turns[..1]);
-        let (known, _, unknown) = selection.claim(&mut turns.clone(), &[profile("Kim")], 0, true);
+        let Samples { known, unknown, .. } =
+            selection.claim(&mut turns.clone(), &[profile("Kim")], 0, true);
         assert_eq!(known, [(30, 33), (20, 21)]);
         assert_eq!(unknown, [(10, 15)]);
 
         // An existing profile keeps the sample turn and turns already named for it.
         turns[1].speaker = "Kim".into();
-        let (known, named, unknown) = selection.claim(&mut turns, &[profile("Kim")], 0, false);
+        let Samples {
+            known,
+            named,
+            unknown,
+        } = selection.claim(&mut turns, &[profile("Kim")], 0, false);
         let speakers: Vec<_> = turns.iter().map(|t| t.speaker.as_str()).collect();
         assert_eq!(speakers, ["Kim", "Kim", "Kim", "Kim", "Unknown"]);
         assert_eq!(known, [(30, 33), (0, 2), (20, 21)]);
@@ -755,8 +849,11 @@ mod tests {
         turns[3] = turn(30, 3, "Lee");
         turns[1] = turn(10, 5, "Park");
         let correction = Selection::paragraph(&turns[..1]);
-        let (known, named, unknown) =
-            correction.claim(&mut turns, &[person("Lee", [0., 1.])], 0, false);
+        let Samples {
+            known,
+            named,
+            unknown,
+        } = correction.claim(&mut turns, &[person("Lee", [0., 1.])], 0, false);
         let speakers: Vec<_> = turns.iter().map(|t| t.speaker.as_str()).collect();
         assert_eq!(speakers, ["Lee", "Park", "Kim", "Lee", "Unknown"]);
         assert_eq!(known, [(0, 2)]);
@@ -776,7 +873,8 @@ mod tests {
         assert_eq!(selection.speaker(), "Lee");
         // The later of two equally long turns.
         assert_eq!(selection.sample(), (6, 10));
-        let (known, _, unknown) = selection.claim(&mut turns, &[profile("Kim")], 0, true);
+        let Samples { known, unknown, .. } =
+            selection.claim(&mut turns, &[profile("Kim")], 0, true);
         let speakers: Vec<_> = turns.iter().map(|t| t.speaker.as_str()).collect();
         assert_eq!(speakers, ["Kim", "Kim", "Kim", "Lee"]);
         assert_eq!(known, [(2, 6), (0, 2)]);

@@ -4,7 +4,7 @@ use voice_scribe::{
     engine::*,
     library::*,
     notes::*,
-    speaker::{Learning, Profile},
+    speaker::{Learning, Profile, Samples},
 };
 const NOW: i64 = 1700000000;
 fn fixture(root: &Path) -> Result<(Settings, Entry)> {
@@ -523,16 +523,27 @@ fn nearby_rooms_and_private_coordinates() -> Result<()> {
 
 #[test]
 fn recording_calibration_preserves_a_working_profile() -> Result<()> {
-    let mut profile = Profile::enroll("A", vec![1., 0.], true)?;
-    let known = [vec![0.9, 0.2]];
-    let ambiguous = [vec![0.9, 0.3]];
-    let error = profile.learn(&known, &ambiguous).unwrap_err();
+    let mut profiles = [Profile::enroll("A", vec![1., 0.], true)?];
+    let mut learn = |unknown: [f32; 2]| {
+        let samples = Samples {
+            known: vec![vec![0.9, 0.2]],
+            named: vec![],
+            unknown: vec![unknown.into()],
+        };
+        let learned = Profile::learn(&mut profiles, 0, samples);
+        (learned, profiles[0].clone())
+    };
+    let ambiguous = [0.9, 0.3];
+    let (error, profile) = learn(ambiguous);
+    let error = error.unwrap_err();
     assert_eq!(error.to_string(), "Insufficient separation");
     assert_eq!(profile.threshold, None);
 
-    assert_eq!(profile.learn(&known, &[vec![0., 1.]])?, Learning::Updated);
+    let (updated, profile) = learn([0., 1.]);
+    assert_eq!(updated?, Learning::Updated);
     let threshold = profile.threshold.unwrap();
-    assert_eq!(profile.learn(&known, &ambiguous)?, Learning::KeptPrevious);
+    let (kept, profile) = learn(ambiguous);
+    assert_eq!(kept?, Learning::KeptPrevious);
     assert_eq!(profile.threshold, Some(threshold));
     assert_eq!(
         Profile::identify(&[1., 0.], &[profile]).as_deref(),

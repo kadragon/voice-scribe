@@ -395,11 +395,9 @@ impl App {
                             self.configure();
                         }
                     }
-                    Outcome::Learned(i, mut known, named, unknown) => {
+                    Outcome::Learned(i, voices) => {
                         if i < self.settings.profiles.len() {
-                            known.extend(Profile::confirm(&self.settings.profiles, i, named));
-                            let p = &mut self.settings.profiles[i];
-                            match p.learn(&known, &unknown) {
+                            match Profile::learn(&mut self.settings.profiles, i, voices) {
                                 Ok(Learning::Updated) => self.configure(),
                                 Ok(Learning::KeptPrevious) => {
                                     self.notice = tr(
