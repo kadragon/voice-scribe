@@ -226,8 +226,8 @@ impl Selection {
         }
     }
     /// The label the paragraph had when it was picked.
-    pub fn speaker(&self) -> &str {
-        &self.turn.speaker
+    pub fn speaker(&self) -> Cow<'_, str> {
+        self.turn.name()
     }
     /// Frames of the turn to enroll from.
     pub fn sample(&self) -> (usize, usize) {
@@ -473,6 +473,8 @@ mod tests {
             turn(20, 4, "Speaker 2"),
         ];
         assert_eq!(paragraphs(&turns), [0..1, 1..2, 2..3]);
+        let shown = Selection::paragraph(&turns[..1]);
+        assert_eq!(shown.speaker(), "Speaker 1 (profile)");
         let (_, named, unknown) =
             Selection::paragraph(&turns[2..]).claim(&mut turns, &[person], 0, false);
         assert_eq!(turns[2].speaker, "Speaker 1 (profile)");

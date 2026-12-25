@@ -666,6 +666,16 @@ fn a_name_stored_with_spaces_loads_unchanged_and_is_used_without_them() -> Resul
     let mut edited = e.clone();
     e.rename_speaker(&mut edited, 1, "B");
     assert!(edited.turns.iter().all(|t| t.speaker == "B"));
+
+    // Applying the same name to all turns keeps their links to the profile.
+    for t in &mut e.turns {
+        t.profile = Some(e.id);
+    }
+    let mut edited = e.clone();
+    e.rename_speaker(&mut edited, 1, "A");
+    let before = e.turns.clone();
+    e.apply_edit(edited);
+    assert_eq!(e.turns, before);
     Ok(())
 }
 

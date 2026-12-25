@@ -1,7 +1,7 @@
 use crate::{
     engine::{Model, RATE, Turn, live_chunk_ready, pcm_frames, pcm_to_wave},
     notes::{DEFAULT, Receipt},
-    speaker::Profile,
+    speaker::{Profile, clean_label},
 };
 use anyhow::{Result, ensure};
 use chrono::{DateTime, FixedOffset, Local};
@@ -216,9 +216,10 @@ impl Entry {
     pub fn matches(&self, q: &str) -> bool {
         let q = q.to_lowercase();
         self.title().to_lowercase().contains(&q)
-            || self.turns.iter().any(|t| {
-                t.text.to_lowercase().contains(&q) || t.speaker.to_lowercase().contains(&q)
-            })
+            || self
+                .turns
+                .iter()
+                .any(|t| t.text.to_lowercase().contains(&q) || t.name().to_lowercase().contains(&q))
     }
     pub fn available(&self) -> bool {
         !self.expired
@@ -356,6 +357,7 @@ impl Entry {
 
     /// Give all turns by the speaker of turn `k` a new name in an edited copy of this entry.
     /// When two profiles share the old name, only turns with the same link are that speaker's.
+    /// A turn that already has the new name stays as stored, so it keeps its link.
     pub fn rename_speaker(&self, edited: &mut Self, k: usize, name: &str) {
         let picked = &self.turns[k];
         let mut links = self
@@ -367,7 +369,11 @@ impl Entry {
         let shared = links.any(|link| Some(link) != first);
         for (t, old) in edited.turns.iter_mut().zip(&self.turns) {
             if old.name() == picked.name() && (!shared || old.profile == picked.profile) {
-                t.speaker = name.into();
+                t.speaker = if old.name() == clean_label(name) {
+                    old.speaker.clone()
+                } else {
+                    name.into()
+                };
             }
         }
     }

@@ -1743,7 +1743,7 @@ impl App {
                 {
                     play = Some(t.start);
                 }
-                ui.label(RichText::new(&t.speaker).strong().color(GREEN));
+                ui.label(RichText::new(t.name()).strong().color(GREEN));
                 if ui
                     .add_enabled(can_enroll, Button::new(tr("Enroll…", "화자 등록…")).small())
                     .clicked()
