@@ -439,7 +439,7 @@ pub struct Screen {
     days: i64,
     template: String,
     alias: String,
-    edit: Option<Entry>,
+    edit: Option<(Entry, Entry)>,
     conflict: Option<(Uuid, Option<String>)>,
     sample: Entry,
     rows: Rows,
@@ -1476,13 +1476,12 @@ impl App {
     }
 
     fn detail(&mut self, ui: &mut Ui, i: usize) {
-        if self
+        if let Some((_, edit)) = self
             .screen
             .edit
-            .as_ref()
-            .is_some_and(|e| e.id == self.entries[i].id)
+            .as_mut()
+            .filter(|(e, _)| e.id == self.entries[i].id)
         {
-            let edit = self.screen.edit.as_mut().unwrap();
             let mut save = false;
             let mut cancel = false;
             ui.horizontal(|ui| {
@@ -1526,8 +1525,8 @@ impl App {
                 self.entries[i].rename_speaker(edit, k, &name);
             }
             if save {
-                let edited = self.screen.edit.take().unwrap();
-                self.entries[i].apply_edit(edited);
+                let (original, edited) = self.screen.edit.take().unwrap();
+                self.entries[i].apply_edit(&original, edited);
                 self.persist(i);
                 self.publish(i, Choice::Auto);
             } else if cancel {
@@ -1641,7 +1640,7 @@ impl App {
                 .add_enabled(!e.turns.is_empty(), Button::new(tr("Edit", "편집")))
                 .clicked()
             {
-                self.screen.edit = Some(e.clone());
+                self.screen.edit = Some((e.clone(), e.clone()));
             }
             changed |= ui
                 .checkbox(&mut e.favorite, tr("Favorite", "즐겨찾기"))

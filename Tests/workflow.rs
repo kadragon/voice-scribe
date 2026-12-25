@@ -685,10 +685,11 @@ fn a_name_stored_with_spaces_loads_unchanged_and_is_used_without_them() -> Resul
     for t in &mut e.turns {
         t.profile = Some(e.id);
     }
-    let mut edited = e.clone();
+    let original = e.clone();
+    let mut edited = original.clone();
     e.rename_speaker(&mut edited, 1, "A");
     let before = e.turns.clone();
-    e.apply_edit(edited);
+    e.apply_edit(&original, edited);
     assert_eq!(e.turns, before);
     Ok(())
 }
@@ -724,9 +725,10 @@ fn renaming_all_turns_leaves_another_profile_with_the_same_name_alone() -> Resul
                 ..e.turns[0].clone()
             })
             .into();
-        let mut edited = e.clone();
+        let original = e.clone();
+        let mut edited = original.clone();
         e.rename_speaker(&mut edited, k, "B");
-        e.apply_edit(edited);
+        e.apply_edit(&original, edited);
         let turns = e.turns.into_iter();
         turns.map(|t| (t.speaker, t.profile)).collect::<Vec<_>>()
     };
@@ -745,6 +747,63 @@ fn renaming_all_turns_leaves_another_profile_with_the_same_name_alone() -> Resul
 }
 
 #[test]
+fn saving_edit_preserves_expiration() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (s, mut e) = fixture(dir.path())?;
+    publish(dir.path(), &mut e, &s, Choice::Auto, NOW)?;
+    let original = e.clone();
+    let mut edited = original.clone();
+    edited.topic = "Revised".into();
+
+    e.expire(7, NOW + 7 * 86_400)?;
+    assert!(e.expired && !e.audio.exists());
+    e.apply_edit(&original, edited);
+    assert_eq!(e.topic, "Revised");
+    assert!(e.expired);
+    assert!(!render(&e, DEFAULT, true)?.contains("file://"));
+    Ok(())
+}
+
+#[test]
+fn saving_edit_preserves_speaker_assignments() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_, mut e) = fixture(dir.path())?;
+    let original = e.clone();
+    let mut edited = original.clone();
+    edited.turns[0].text = "Revised".into();
+    edited.turns[1].speaker = "Manual".into();
+
+    for turn in &mut e.turns {
+        turn.speaker = "Assigned".into();
+        turn.profile = Some(e.id);
+    }
+    e.apply_edit(&original, edited);
+    assert_eq!(e.turns[0].text, "Revised");
+    assert_eq!(e.turns[0].speaker, "Assigned");
+    assert_eq!(e.turns[0].profile, Some(e.id));
+    assert_eq!(e.turns[1].speaker, "Manual");
+    assert_eq!(e.turns[1].profile, None);
+    Ok(())
+}
+
+#[test]
+fn bulk_rename_skips_turns_reassigned_during_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_, mut e) = fixture(dir.path())?;
+    let original = e.clone();
+    let mut edited = original.clone();
+    e.turns[0].speaker = "Kim".into();
+    e.turns[0].profile = Some(e.id);
+
+    e.rename_speaker(&mut edited, 1, "Lee");
+    e.apply_edit(&original, edited);
+    assert_eq!(e.turns[0].speaker, "Kim");
+    assert_eq!(e.turns[0].profile, Some(e.id));
+    assert_eq!(e.turns[1].speaker, "Lee");
+    Ok(())
+}
+
+#[test]
 fn a_speaker_name_typed_by_hand_drops_the_profile_link() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (_, mut e) = fixture(dir.path())?;
@@ -752,10 +811,11 @@ fn a_speaker_name_typed_by_hand_drops_the_profile_link() -> Result<()> {
     for t in &mut e.turns {
         t.profile = link;
     }
-    let mut edited = e.clone();
+    let original = e.clone();
+    let mut edited = original.clone();
     edited.turns[0].text = "Revised".into();
     edited.turns[1].speaker = "B".into();
-    e.apply_edit(edited);
+    e.apply_edit(&original, edited);
     assert_eq!(e.phase, Phase::Exporting);
     assert_eq!((&*e.turns[0].text, e.turns[0].profile), ("Revised", link));
     assert_eq!((&*e.turns[1].speaker, e.turns[1].profile), ("B", None));

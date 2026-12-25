@@ -341,16 +341,29 @@ impl Entry {
             }
     }
 
-    /// Replace this entry with an edited copy and request export. A turn whose speaker name
-    /// was changed by hand no longer belongs to the profile that named it.
-    pub fn apply_edit(&mut self, mut edited: Self) {
-        for (k, t) in edited.turns.iter_mut().enumerate() {
-            if self.turns.get(k).is_none_or(|old| old.speaker != t.speaker) {
-                t.profile = None;
+    /// Apply only draft changes. Retention and speaker enrollment can run during editing.
+    pub fn apply_edit(&mut self, original: &Self, edited: Self) {
+        if edited.topic != original.topic {
+            self.topic = edited.topic;
+        }
+        if edited.tags != original.tags {
+            self.tags = edited.tags;
+        }
+        if edited.place != original.place {
+            self.place = edited.place;
+        }
+        // Editing preserves the order and number of turns.
+        for ((current, old), draft) in self.turns.iter_mut().zip(&original.turns).zip(edited.turns)
+        {
+            if draft.text != old.text {
+                current.text = draft.text;
+            }
+            if draft.speaker != old.speaker && draft.speaker != current.speaker {
+                current.speaker = draft.speaker;
+                current.profile = None;
             }
         }
-        edited.phase = Phase::Exporting;
-        *self = edited;
+        self.phase = Phase::Exporting;
     }
 
     /// Give all turns by the speaker of turn `k` a new name in an edited copy of this entry.
