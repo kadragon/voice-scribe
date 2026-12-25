@@ -42,6 +42,14 @@ impl Profile {
             id: Some(Uuid::new_v4()),
         })
     }
+    /// Earlier versions could store a blank name. It names nobody, in a list or a transcript.
+    pub fn is_named(&self) -> bool {
+        !self.name.trim().is_empty()
+    }
+    /// Whether a recognized voice can get this profile's name.
+    pub fn is_enabled(&self) -> bool {
+        self.threshold.is_some() && self.is_named()
+    }
     /// Identifies this profile across renames. For a profile saved without an id it is
     /// derived from the enrolled voice, which never changes, so nothing has to be migrated.
     fn id(&self) -> Uuid {
@@ -154,6 +162,7 @@ impl Profile {
         let (score, p) = *scores.first()?;
         (score >= p.threshold? && scores.get(1).is_none_or(|other| score - other.0 > 0.08))
             .then_some(p)
+            .filter(|p| p.is_named())
     }
 }
 /// Label of a turn whose voice could not be told apart.
