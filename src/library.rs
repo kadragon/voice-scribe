@@ -342,6 +342,36 @@ impl Entry {
             }
     }
 
+    /// Replace this entry with an edited copy and request export. A turn whose speaker name
+    /// was changed by hand no longer belongs to the profile that named it.
+    pub fn apply_edit(&mut self, mut edited: Self) {
+        for (k, t) in edited.turns.iter_mut().enumerate() {
+            if self.turns.get(k).is_none_or(|old| old.speaker != t.speaker) {
+                t.profile = None;
+            }
+        }
+        edited.phase = Phase::Exporting;
+        *self = edited;
+    }
+
+    /// Give all turns by the speaker of turn `k` a new name in an edited copy of this entry.
+    /// When two profiles share the old name, only turns with the same link are that speaker's.
+    pub fn rename_speaker(&self, edited: &mut Self, k: usize, name: &str) {
+        let picked = &self.turns[k];
+        let mut links = self
+            .turns
+            .iter()
+            .filter(|t| t.speaker == picked.speaker)
+            .filter_map(|t| t.profile);
+        let first = links.next();
+        let shared = links.any(|link| Some(link) != first);
+        for (t, old) in edited.turns.iter_mut().zip(&self.turns) {
+            if old.speaker == picked.speaker && (!shared || old.profile == picked.profile) {
+                t.speaker = name.into();
+            }
+        }
+    }
+
     /// Stage one transcribed chunk ending at frame `end`.
     pub fn record_chunk(&mut self, end: usize, turns: Vec<Turn>) {
         self.progress = end;

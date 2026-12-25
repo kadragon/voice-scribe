@@ -422,6 +422,7 @@ impl Screen {
             end: RATE * 6,
             text: "Welcome to the meeting.".into(),
             speaker: "Speaker 1".into(),
+            profile: None,
         });
         example.marks.push((RATE * 4, "Opening".into()));
         Self {
@@ -1462,17 +1463,11 @@ impl App {
             });
             self.screen.rows = rows;
             if let Some((k, name)) = rename {
-                let old = &self.entries[i].turns[k].speaker;
-                for (a, b) in edit.turns.iter_mut().zip(&self.entries[i].turns) {
-                    if &b.speaker == old {
-                        a.speaker = name.clone();
-                    }
-                }
+                self.entries[i].rename_speaker(edit, k, &name);
             }
             if save {
-                let mut e = self.screen.edit.take().unwrap();
-                e.phase = Phase::Exporting;
-                self.entries[i] = e;
+                let edited = self.screen.edit.take().unwrap();
+                self.entries[i].apply_edit(edited);
                 self.persist(i);
                 self.publish(i, Choice::Auto);
             } else if cancel {
@@ -1756,6 +1751,7 @@ mod tests {
                 end: RATE,
                 text: transcript.into(),
                 speaker: String::new(),
+                profile: None,
             });
             entry
         });

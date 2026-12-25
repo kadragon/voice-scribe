@@ -21,12 +21,14 @@ fn fixture(root: &Path) -> Result<(Settings, Entry)> {
             end: RATE * 2,
             text: "First".into(),
             speaker: "A".into(),
+            profile: None,
         },
         Turn {
             start: RATE * 2,
             end: RATE * 3,
             text: "Last".into(),
             speaker: "A".into(),
+            profile: None,
         },
     ];
     e.marks.push((RATE, "Note".into()));
@@ -409,6 +411,7 @@ fn crash_and_overlap() -> Result<()> {
             end: n - offset + 50,
             text: t.into(),
             speaker: String::new(),
+            profile: None,
         })
         .collect())
     })? {
@@ -586,6 +589,7 @@ fn paragraphs_join_one_speaker_and_split_at_pauses_and_length() {
         end: end * RATE,
         text: String::new(),
         speaker: speaker.into(),
+        profile: None,
     };
     let turns = [
         turn(0, 1, "A"),
@@ -600,6 +604,75 @@ fn paragraphs_join_one_speaker_and_split_at_pauses_and_length() {
     // Speaker change, a 2 s pause, then a paragraph capped at 40 s.
     assert_eq!(paragraphs(&turns), [0..2, 2..3, 3..4, 4..7, 7..8]);
     assert!(paragraphs(&[]).is_empty());
+}
+
+#[test]
+fn turns_saved_without_a_profile_link_load_and_save_unchanged() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_, mut e) = fixture(dir.path())?;
+    let released = r#"{"start":16000,"end":32000,"text":"First","speaker":"A"}"#;
+    let turn: Turn = serde_json::from_str(released)?;
+    assert_eq!(turn, e.turns[0]);
+    assert_eq!(serde_json::to_string(&turn)?, released);
+
+    // A link survives saving, and unlinked neighbors still read as one paragraph.
+    e.turns[1].profile = Some(e.id);
+    e.save(dir.path())?;
+    let (_, entries) = load(dir.path())?;
+    assert_eq!(entries[0].turns, e.turns);
+    assert_eq!(paragraphs(&e.turns), [0..2]);
+    Ok(())
+}
+
+#[test]
+fn renaming_all_turns_leaves_another_profile_with_the_same_name_alone() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (s, e) = fixture(dir.path())?;
+    let (link, other) = (Some(e.id), Some(Entry::new(&s).id));
+    let renamed = |links: [Option<_>; 4], k: usize| {
+        let mut e = e.clone();
+        e.turns = links
+            .map(|profile| Turn {
+                profile,
+                ..e.turns[0].clone()
+            })
+            .into();
+        let mut edited = e.clone();
+        e.rename_speaker(&mut edited, k, "B");
+        e.apply_edit(edited);
+        let turns = e.turns.into_iter();
+        turns.map(|t| (t.speaker, t.profile)).collect::<Vec<_>>()
+    };
+    let a = |link| ("A".to_string(), link);
+    let b = ("B".to_string(), None);
+    let two = [link, other, link, None];
+    assert_eq!(renamed(two, 0), [b.clone(), a(other), b.clone(), a(None)]);
+    // An unlinked turn may be either person's, so it takes neither of them along.
+    assert_eq!(renamed(two, 3), [a(link), a(other), a(link), b.clone()]);
+    // With one profile behind the name, all turns of that name follow.
+    assert_eq!(
+        renamed([link, None, link, None], 1),
+        [(); 4].map(|_| b.clone())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_speaker_name_typed_by_hand_drops_the_profile_link() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_, mut e) = fixture(dir.path())?;
+    let link = Some(e.id);
+    for t in &mut e.turns {
+        t.profile = link;
+    }
+    let mut edited = e.clone();
+    edited.turns[0].text = "Revised".into();
+    edited.turns[1].speaker = "B".into();
+    e.apply_edit(edited);
+    assert_eq!(e.phase, Phase::Exporting);
+    assert_eq!((&*e.turns[0].text, e.turns[0].profile), ("Revised", link));
+    assert_eq!((&*e.turns[1].speaker, e.turns[1].profile), ("B", None));
+    Ok(())
 }
 
 #[test]

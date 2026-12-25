@@ -129,6 +129,17 @@ pub struct Turn {
     pub end: usize,
     pub text: String,
     pub speaker: String,
+    /// The profile that gave this turn its name. Absent for anonymous voices, names typed
+    /// by hand and turns saved before links existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<uuid::Uuid>,
+}
+impl Turn {
+    /// Whether both turns carry one name and no link shows two people behind it.
+    pub fn may_share_speaker(&self, other: &Self) -> bool {
+        self.speaker == other.speaker
+            && (self.profile.is_none() || other.profile.is_none() || self.profile == other.profile)
+    }
 }
 
 /// A new paragraph starts at a pause this long, in frames.
@@ -137,13 +148,13 @@ const PAUSE: usize = 2 * RATE;
 const SPAN: usize = 40 * RATE;
 
 /// Runs of consecutive turns by the same speaker, split at pauses and before
-/// they grow too long to read as one paragraph.
+/// they grow too long to read as one paragraph. No run holds turns of two profiles.
 pub fn paragraphs(turns: &[Turn]) -> Vec<std::ops::Range<usize>> {
     let mut groups: Vec<std::ops::Range<usize>> = vec![];
     for (k, t) in turns.iter().enumerate() {
         match groups.last_mut() {
             Some(g)
-                if turns[g.start].speaker == t.speaker
+                if turns[g.clone()].iter().all(|u| u.may_share_speaker(t))
                     && t.start < turns[k - 1].end + PAUSE
                     && t.start < turns[g.start].start + SPAN =>
             {
@@ -186,6 +197,7 @@ impl Engine {
             end: end.max(0) as usize * 16,
             text: text.trim().to_owned(),
             speaker: String::new(),
+            profile: None,
         };
         if let Some(session) = &mut self.session {
             let pcm = samples
