@@ -62,9 +62,6 @@ impl Worker {
         Ok(self.speaker.as_mut().unwrap())
     }
     fn voices(&mut self, path: &Path, ranges: &[(usize, usize)]) -> Result<Vec<Result<Vec<f32>>>> {
-        if ranges.is_empty() {
-            return Ok(vec![]);
-        }
         let dir = tempfile::tempdir()?;
         let pcm = dir.path().join("sample");
         self.platform.decode(path, &pcm)?;
@@ -173,11 +170,13 @@ impl Worker {
                 Outcome::Calibration(i, voices(known)?, voices(unknown)?)
             }
             Job::Learn(i, path, known, named, unknown) => {
+                // One call for all groups, so the recording is decoded once.
+                let groups = [known, named, unknown];
+                let mut voices = self.voices(&path, &groups.concat())?.into_iter();
                 // Turns too short or silent to embed are skipped rather than failing the batch.
-                let mut voices = |ranges: Ranges| -> Result<Vec<Vec<f32>>> {
-                    Ok(self.voices(&path, &ranges)?.into_iter().flatten().collect())
-                };
-                Outcome::Learned(i, voices(known)?, voices(named)?, voices(unknown)?)
+                let [known, named, unknown] =
+                    groups.map(|g| voices.by_ref().take(g.len()).flatten().collect());
+                Outcome::Learned(i, known, named, unknown)
             }
             Job::Remove(model) => {
                 if let Some(m) = model {
