@@ -192,13 +192,11 @@ impl Entry {
             copy_pending: false,
         }
     }
-    pub fn import(s: &Settings, url: PathBuf, date: Option<DateTime<FixedOffset>>) -> Result<Self> {
+    /// The recording date stays unknown until the worker reads it from the file.
+    pub fn import(s: &Settings, url: PathBuf) -> Result<Self> {
         let mut e = Self::new(s);
         e.imported = Some(e.start);
-        e.known_date = date.is_some();
-        if let Some(d) = date {
-            e.start = d;
-        }
+        e.known_date = false;
         e.topic = url.file_stem().unwrap_or_default().to_string_lossy().into();
         e.original = Some(Identity::read(&url)?);
         e.source = Input::Import;

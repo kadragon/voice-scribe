@@ -501,7 +501,7 @@ impl App {
 
     fn import_file(&mut self) {
         if let Some(path) = audio().pick_file() {
-            let result = Entry::import(&self.settings, path, None).and_then(|e| self.add(e));
+            let result = Entry::import(&self.settings, path).and_then(|e| self.add(e));
             self.sweep_result(result);
         }
     }

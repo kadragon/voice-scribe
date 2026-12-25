@@ -235,7 +235,7 @@ mod tests {
         let (s, _) = load(root)?;
         let source = root.join("source.wav");
         wave(&source, std::iter::repeat_n(700, RATE))?;
-        let entry = Entry::import(&s, source.clone(), None)?;
+        let entry = Entry::import(&s, source.clone())?;
         let id = entry.id;
         fs::write(Model::Base.path(root), "fixture")?;
         fs::write(speaker::path(root), "fixture")?;
@@ -344,7 +344,7 @@ mod tests {
             let source = fs::canonicalize(format!(".build/samples/{i}.wav"))?;
             let before = fs::read(&source)?;
             let mut e = if i % 2 == 0 {
-                Entry::import(&s, source.clone(), None)?
+                Entry::import(&s, source.clone())?
             } else {
                 let e = Entry::new(&s);
                 platform.decode(&source, &e.journal())?;
@@ -377,7 +377,7 @@ mod tests {
 
         let source = root.join("silence.wav");
         wave(&source, std::iter::repeat_n(0, RATE * 2))?;
-        let silent = Entry::import(&s, source.clone(), None)?;
+        let silent = Entry::import(&s, source.clone())?;
         let mut missing = silent.clone();
         missing.audio = root.join("unavailable.wav");
         for (mut e, expected) in [

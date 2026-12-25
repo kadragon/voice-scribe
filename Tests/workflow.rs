@@ -113,7 +113,7 @@ fn protected_retention_and_replacements() -> Result<()> {
         let other = vec![13; bytes.len()];
         fs::write(&e.audio, &other)?;
         e.expire(days, at)?;
-        let mut imported = Entry::import(&s, e.audio.clone(), None)?;
+        let mut imported = Entry::import(&s, e.audio.clone())?;
         imported.turns = e.turns;
         imported.trash = true;
         publish(root, &mut imported, &s, Choice::Auto, NOW)?;
@@ -486,7 +486,7 @@ fn nearby_rooms_and_private_coordinates() -> Result<()> {
         assert!(room.nearby(37.12345, 127.65432));
         assert!(!room.nearby(37.12545, 127.65432));
     }
-    let mut imported = Entry::import(&s, e.audio.clone(), None)?;
+    let mut imported = Entry::import(&s, e.audio.clone())?;
     imported.turns = e.turns.clone();
     for item in [&mut imported, &mut e] {
         publish(root, item, &s, Choice::Auto, NOW)?;
@@ -801,7 +801,7 @@ fn undated_import_keeps_recording_time_blank() -> Result<()> {
     let root = dir.path();
     let (mut s, e) = fixture(root)?;
     s.template = "Date [{{date}}] Time [{{time}}]\n{{transcript}}".into();
-    let mut imported = Entry::import(&s, e.audio, None)?;
+    let mut imported = Entry::import(&s, e.audio)?;
     imported.turns = e.turns;
     publish(root, &mut imported, &s, Choice::Auto, NOW)?;
     let note = fs::read_to_string(imported.receipt.unwrap().path)?;
