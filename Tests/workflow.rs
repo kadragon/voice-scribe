@@ -557,10 +557,12 @@ fn a_profile_stored_without_a_name_loads_unchanged_and_names_no_turn() -> Result
         let (mut loaded, _) = load(root)?;
         assert_eq!(loaded.profiles[0].name, name);
         assert_eq!(Profile::identify(&[1., 0.], &loaded.profiles), None);
+        assert!(!loaded.profiles[0].is_enabled());
         save(&settings, &loaded)?;
         assert_eq!(fs::read(&settings)?, stored);
         // The enrolled voice and its calibration work again once it has a name.
         loaded.profiles[0].name = "B".into();
+        assert!(loaded.profiles[0].is_enabled());
         assert_eq!(
             Profile::identify(&[1., 0.], &loaded.profiles).as_deref(),
             Some("B")

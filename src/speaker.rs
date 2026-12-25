@@ -46,6 +46,10 @@ impl Profile {
     pub fn is_named(&self) -> bool {
         !self.name.trim().is_empty()
     }
+    /// Whether a recognized voice can get this profile's name.
+    pub fn is_enabled(&self) -> bool {
+        self.threshold.is_some() && self.is_named()
+    }
     /// Identifies this profile across renames. For a profile saved without an id it is
     /// derived from the enrolled voice, which never changes, so nothing has to be migrated.
     fn id(&self) -> Uuid {

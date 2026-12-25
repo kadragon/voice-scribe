@@ -1385,7 +1385,7 @@ impl App {
                 profile_name(ui, field, &mut self.screen.rename, &mut p.name);
                 muted(
                     ui,
-                    if p.threshold.is_some() {
+                    if p.is_enabled() {
                         tr("Enabled", "사용 중")
                     } else {
                         tr("Off", "꺼짐")
