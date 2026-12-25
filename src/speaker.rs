@@ -1,4 +1,4 @@
-use crate::engine::{RATE, Turn, Weights, read_pcm};
+use crate::engine::{Paragraph, RATE, Turn, Weights, read_pcm};
 use anyhow::{Result, ensure};
 use diarization::embed::EmbedModel;
 use serde::{Deserialize, Serialize};
@@ -252,8 +252,8 @@ pub struct Selection {
     span: (usize, usize),
 }
 impl Selection {
-    /// `turns` must be one paragraph: consecutive turns of a single speaker, at least one.
-    pub fn paragraph(turns: &[Turn]) -> Self {
+    pub fn paragraph(paragraph: &Paragraph) -> Self {
+        let turns = paragraph.turns();
         let longest = turns.iter().max_by_key(|t| t.end - t.start).unwrap();
         Self {
             turn: longest.clone(),
@@ -422,6 +422,18 @@ mod tests {
         }
     }
 
+    /// Selects `turns`, which must read as one paragraph.
+    fn pick(turns: &[Turn]) -> Selection {
+        let found = paragraphs(turns);
+        assert_eq!(found.len(), 1);
+        Selection::paragraph(&found[0])
+    }
+
+    /// How many turns each paragraph has.
+    fn lengths(turns: &[Turn]) -> Vec<usize> {
+        paragraphs(turns).iter().map(|p| p.turns().len()).collect()
+    }
+
     fn profile(name: &str) -> Profile {
         Profile::enroll(name, vec![1., 0.], true).unwrap()
     }
@@ -437,12 +449,8 @@ mod tests {
                 turn(10, 5, "Speaker 2"),
                 turn(20, 3, "Speaker 2"),
             ];
-            let Samples { known, unknown, .. } = Selection::paragraph(&turns[1..2]).claim(
-                &mut turns,
-                std::slice::from_ref(&person),
-                0,
-                true,
-            );
+            let Samples { known, unknown, .. } =
+                pick(&turns[1..2]).claim(&mut turns, std::slice::from_ref(&person), 0, true);
             assert_eq!(known, [(20, 23)]);
             assert_eq!(unknown, [(0, 2)]);
             assert_eq!(turns[0].speaker, "Speaker 1");
@@ -450,7 +458,7 @@ mod tests {
 
             // Correcting one paragraph of that person leaves the other one alone.
             let label = turns[2].speaker.clone();
-            Selection::paragraph(&turns[1..2]).claim(&mut turns, &[profile("Kim")], 0, false);
+            pick(&turns[1..2]).claim(&mut turns, &[profile("Kim")], 0, false);
             let speakers: Vec<_> = turns.iter().map(|t| t.speaker.as_str()).collect();
             assert_eq!(speakers, ["Speaker 1", "Kim", &label]);
 
@@ -471,7 +479,7 @@ mod tests {
         // Turns without a recognizable voice are no one's samples either.
         let mut turns = vec![turn(0, 2, "Unknown"), turn(10, 5, "Speaker 1")];
         let Samples { known, .. } =
-            Selection::paragraph(&turns[1..]).claim(&mut turns, &[profile("Unknown")], 0, true);
+            pick(&turns[1..]).claim(&mut turns, &[profile("Unknown")], 0, true);
         assert!(known.is_empty());
         assert_eq!(turns[0].speaker, "Unknown");
     }
@@ -492,7 +500,7 @@ mod tests {
             known,
             named,
             unknown,
-        } = Selection::paragraph(&turns[2..3]).claim(&mut turns, &[lee], 0, false);
+        } = pick(&turns[2..3]).claim(&mut turns, &[lee], 0, false);
         assert_eq!(turns[2].speaker, "Lee");
         assert_eq!(known, [(10, 15)]);
         assert_eq!(named, [(0, 3), (3, 5)]);
@@ -500,8 +508,8 @@ mod tests {
         assert_eq!(turns[..2], stored[..2]);
 
         // Both spellings read as one paragraph, and assigning it names all of it.
-        assert_eq!(paragraphs(&turns), [0..3, 3..4]);
-        Selection::paragraph(&turns[..2]).claim(&mut turns, &[profile("Kim")], 0, false);
+        assert_eq!(lengths(&turns), [3, 1]);
+        pick(&turns[..2]).claim(&mut turns, &[profile("Kim")], 0, false);
         let speakers: Vec<_> = turns.iter().map(|t| t.speaker.as_str()).collect();
         assert_eq!(speakers, ["Kim", "Kim", "Lee", "Park"]);
 
@@ -513,11 +521,11 @@ mod tests {
             turn(3, 5, "Speaker 1"),
             turn(20, 4, "Speaker 2"),
         ];
-        assert_eq!(paragraphs(&turns), [0..1, 1..2, 2..3]);
-        let shown = Selection::paragraph(&turns[..1]);
+        assert_eq!(lengths(&turns), [1, 1, 1]);
+        let shown = pick(&turns[..1]);
         assert_eq!(shown.speaker(), "Speaker 1 (profile)");
         let Samples { named, unknown, .. } =
-            Selection::paragraph(&turns[2..]).claim(&mut turns, &[person], 0, false);
+            pick(&turns[2..]).claim(&mut turns, &[person], 0, false);
         assert_eq!(turns[2].speaker, "Speaker 1 (profile)");
         assert_eq!(named, [(0, 3)]);
         assert_eq!(unknown, [(3, 8)]);
@@ -561,7 +569,7 @@ mod tests {
                 turn(20, 3, "Speaker 1"),
                 turn(30, 4, "Lee"),
             ];
-            let selection = Selection::paragraph(&turns[1..2]);
+            let selection = pick(&turns[1..2]);
 
             // The turns named before a new profile existed belong to the other person.
             let Samples { known, unknown, .. } =
@@ -582,7 +590,7 @@ mod tests {
             }
 
             // The same holds when the picked paragraph already carries the name.
-            let selection = Selection::paragraph(&turns[..1]);
+            let selection = pick(&turns[..1]);
             turns[1].speaker = "Kim".into();
             let Samples { known, unknown, .. } = selection.claim(&mut turns, &profiles, 1, false);
             assert_eq!(known, [(0, 9)]);
@@ -606,9 +614,9 @@ mod tests {
             turn(30, 4, "Lee"),
             turn(40, 2, "Speaker 2"),
         ];
-        Selection::paragraph(&turns[..1]).claim(&mut turns, std::slice::from_ref(&first), 0, true);
+        pick(&turns[..1]).claim(&mut turns, std::slice::from_ref(&first), 0, true);
         assert_eq!(turns[4].speaker, "Kim");
-        let selection = Selection::paragraph(&turns[1..2]);
+        let selection = pick(&turns[1..2]);
 
         // The first profile was deleted. Its turns may still be the same person's, enrolled
         // again, so they are not another speaker's samples either.
@@ -635,7 +643,7 @@ mod tests {
 
             // Each profile keeps its own turns as samples, even under an old name.
             let Samples { known, unknown, .. } =
-                Selection::paragraph(&turns[3..4]).claim(&mut turns, &profiles, 0, false);
+                pick(&turns[3..4]).claim(&mut turns, &profiles, 0, false);
             assert_eq!(known, [(0, 9), (30, 34), (40, 42)]);
             assert_eq!(unknown, [(10, 15), (20, 23)]);
             assert_eq!(turns[0].speaker, "Kim");
@@ -656,7 +664,7 @@ mod tests {
             known,
             named,
             unknown,
-        } = Selection::paragraph(&turns[1..2]).claim(&mut turns.clone(), &kim, 0, true);
+        } = pick(&turns[1..2]).claim(&mut turns.clone(), &kim, 0, true);
         assert_eq!(known, [(20, 23)]);
         assert!(named.is_empty() && unknown.is_empty());
 
@@ -665,7 +673,7 @@ mod tests {
             known,
             named,
             unknown,
-        } = Selection::paragraph(&turns[..1]).claim(&mut turns.clone(), &kim, 0, true);
+        } = pick(&turns[..1]).claim(&mut turns.clone(), &kim, 0, true);
         assert!(known.is_empty());
         assert_eq!(named, [(30, 34)]);
         assert_eq!(unknown, [(10, 15), (20, 23)]);
@@ -702,7 +710,7 @@ mod tests {
                 known,
                 named,
                 unknown,
-            } = Selection::paragraph(&turns[1..2]).claim(&mut turns.clone(), &profiles, 0, false);
+            } = pick(&turns[1..2]).claim(&mut turns.clone(), &profiles, 0, false);
             assert_eq!(known, [(10, 15)]);
             assert_eq!(named, [(0, 9), (20, 24)]);
             assert_eq!(unknown, [(30, 33)]);
@@ -753,14 +761,13 @@ mod tests {
         let mut turns = vec![turn(0, 2, ""), turn(2, 2, ""), turn(4, 2, "Kim")];
         profiles[0].mark(&mut turns[0]);
         profiles[1].mark(&mut turns[1]);
-        assert_eq!(paragraphs(&turns), [0..1, 1..3]);
+        assert_eq!(lengths(&turns), [1, 2]);
         // An unlinked turn between them does not bridge the two.
         turns.swap(1, 2);
-        assert_eq!(paragraphs(&turns), [0..2, 2..3]);
+        assert_eq!(lengths(&turns), [2, 1]);
 
         turns.swap(1, 2);
-        let Samples { known, .. } =
-            Selection::paragraph(&turns[..1]).claim(&mut turns, &profiles, 0, false);
+        let Samples { known, .. } = pick(&turns[..1]).claim(&mut turns, &profiles, 0, false);
         assert_eq!(known, [(0, 2)]);
         assert_eq!(turns[1].profile, Some(profiles[1].id()));
     }
@@ -803,7 +810,7 @@ mod tests {
                 known,
                 named,
                 unknown,
-            } = Selection::paragraph(&turns[2..]).claim(&mut turns, &profiles, 1, false);
+            } = pick(&turns[2..]).claim(&mut turns, &profiles, 1, false);
             // A link that two profiles share leaves only the name to go by.
             if profiles[0].id.is_some() {
                 assert_eq!(known, [(10, 15), (20, 23)]);
@@ -825,7 +832,7 @@ mod tests {
             turn(30, 3, "Speaker 1"),
             turn(40, 4, "Unknown"),
         ];
-        let selection = Selection::paragraph(&turns[..1]);
+        let selection = pick(&turns[..1]);
         let Samples { known, unknown, .. } =
             selection.claim(&mut turns.clone(), &[profile("Kim")], 0, true);
         assert_eq!(known, [(30, 33), (20, 21)]);
@@ -848,7 +855,7 @@ mod tests {
         // name's other turns are not trusted as other speakers.
         turns[3] = turn(30, 3, "Lee");
         turns[1] = turn(10, 5, "Park");
-        let correction = Selection::paragraph(&turns[..1]);
+        let correction = pick(&turns[..1]);
         let Samples {
             known,
             named,
@@ -869,7 +876,7 @@ mod tests {
             turn(6, 4, "Lee"),
             turn(90, 9, "Lee"),
         ];
-        let selection = Selection::paragraph(&turns[..3]);
+        let selection = pick(&turns[..3]);
         assert_eq!(selection.speaker(), "Lee");
         // The later of two equally long turns.
         assert_eq!(selection.sample(), (6, 10));
@@ -882,7 +889,7 @@ mod tests {
 
         // Without a speaker model every turn is unknown, so only the paragraph is named.
         label_unknown(&mut turns);
-        let selection = Selection::paragraph(&turns[..1]);
+        let selection = pick(&turns[..1]);
         selection.claim(&mut turns, &[profile("Kim")], 0, true);
         let speakers: Vec<_> = turns.iter().map(|t| t.speaker.as_str()).collect();
         assert_eq!(speakers, ["Kim", "Unknown", "Unknown", "Unknown"]);

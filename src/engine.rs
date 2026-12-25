@@ -151,9 +151,27 @@ const PAUSE: usize = 2 * RATE;
 /// A paragraph stops taking turns once it has run this long, in frames.
 const SPAN: usize = 40 * RATE;
 
+/// Consecutive turns of one speaker that read as one paragraph, at least one.
+pub struct Paragraph<'a>(&'a [Turn]);
+impl<'a> Paragraph<'a> {
+    pub fn turns(&self) -> &'a [Turn] {
+        self.0
+    }
+    pub fn start(&self) -> usize {
+        self.0[0].start
+    }
+    pub fn name(&self) -> std::borrow::Cow<'a, str> {
+        self.0[0].name()
+    }
+    pub fn text(&self) -> String {
+        let text: Vec<_> = self.0.iter().map(|t| t.text.trim()).collect();
+        text.join(" ")
+    }
+}
+
 /// Runs of consecutive turns by the same speaker, split at pauses and before
 /// they grow too long to read as one paragraph. No run holds turns of two profiles.
-pub fn paragraphs(turns: &[Turn]) -> Vec<std::ops::Range<usize>> {
+pub fn paragraphs(turns: &[Turn]) -> Vec<Paragraph<'_>> {
     let mut groups: Vec<std::ops::Range<usize>> = vec![];
     for (k, t) in turns.iter().enumerate() {
         match groups.last_mut() {
@@ -167,7 +185,7 @@ pub fn paragraphs(turns: &[Turn]) -> Vec<std::ops::Range<usize>> {
             _ => groups.push(k..k + 1),
         }
     }
-    groups
+    groups.into_iter().map(|g| Paragraph(&turns[g])).collect()
 }
 
 pub struct Engine {

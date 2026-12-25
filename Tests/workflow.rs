@@ -643,7 +643,10 @@ fn paragraphs_join_one_speaker_and_split_at_pauses_and_length() {
         turn(46, 47, "A"),
     ];
     // Speaker change, a 2 s pause, then a paragraph capped at 40 s.
-    assert_eq!(paragraphs(&turns), [0..2, 2..3, 3..4, 4..7, 7..8]);
+    let found = paragraphs(&turns);
+    let lengths: Vec<_> = found.iter().map(|p| p.turns().len()).collect();
+    assert_eq!(lengths, [2, 1, 1, 3, 1]);
+    assert_eq!(found[3].start(), 6 * RATE);
     assert!(paragraphs(&[]).is_empty());
 }
 
@@ -704,7 +707,7 @@ fn turns_saved_without_a_profile_link_load_and_save_unchanged() -> Result<()> {
     e.save(dir.path())?;
     let (_, entries) = load(dir.path())?;
     assert_eq!(entries[0].turns, e.turns);
-    assert_eq!(paragraphs(&e.turns), [0..2]);
+    assert_eq!(paragraphs(&e.turns).len(), 1);
     Ok(())
 }
 

@@ -105,13 +105,8 @@ pub fn render(e: &Entry, template: &str, link: bool) -> Result<String> {
     fields.insert(
         "transcript",
         paragraphs(&e.turns)
-            .into_iter()
-            .map(|g| {
-                let group = &e.turns[g];
-                let text: Vec<_> = group.iter().map(|t| t.text.trim()).collect();
-                let t = &group[0];
-                format!("- [{}] **{}** {}", clock(t.start), t.name(), text.join(" "))
-            })
+            .iter()
+            .map(|p| format!("- [{}] **{}** {}", clock(p.start()), p.name(), p.text()))
             .collect::<Vec<_>>()
             .join("\n"),
     );
