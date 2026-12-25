@@ -1286,8 +1286,9 @@ impl App {
                     if !self.settings.profiles.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             muted(ui, tr("Existing speaker:", "기존 화자로 지정:"));
-                            for (k, p) in self.settings.profiles.iter().enumerate() {
-                                if ui.button(&p.name).clicked() {
+                            let names = Profile::display_names(&self.settings.profiles);
+                            for (k, name) in names.iter().enumerate() {
+                                if ui.button(name).clicked() {
                                     existing = Some(k);
                                 }
                             }
@@ -1338,7 +1339,8 @@ impl App {
             ),
         );
         let mut remove = None;
-        for i in 0..self.settings.profiles.len() {
+        let names = Profile::display_names(&self.settings.profiles);
+        for (i, name) in names.iter().enumerate() {
             ui.horizontal(|ui| {
                 let p = &mut self.settings.profiles[i];
                 ui.text_edit_singleline(&mut p.name);
@@ -1377,7 +1379,24 @@ impl App {
                 {
                     remove = Some(i);
                 }
+                // Last in the row, so a long name does not push the buttons out.
+                if *name != self.settings.profiles[i].name.trim() {
+                    muted(ui, name);
+                }
             });
+        }
+        if names
+            .iter()
+            .zip(&self.settings.profiles)
+            .any(|(name, p)| *name != p.name.trim())
+        {
+            muted(
+                ui,
+                tr(
+                    "Profiles with the same name are numbered in the order they were added. Rename one to tell them apart.",
+                    "이름이 같은 프로필에는 등록한 순서대로 번호를 붙입니다. 구분하기 쉽게 이름을 바꿀 수 있습니다.",
+                ),
+            );
         }
         if let Some(i) = remove {
             self.settings.profiles.remove(i);

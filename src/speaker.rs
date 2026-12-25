@@ -105,6 +105,25 @@ impl Profile {
         );
         Ok(((hit + miss) / 2.).max(0.45))
     }
+    /// Names to show in a list of profiles, in the same order. Profiles that share a name
+    /// are numbered, so a user can tell which one a button or a row stands for.
+    pub fn display_names(profiles: &[Self]) -> Vec<String> {
+        let names: Vec<_> = profiles.iter().map(|p| p.name.trim()).collect();
+        let mut shown: Vec<String> = vec![];
+        for name in &names {
+            let next = if names.iter().filter(|n| *n == name).count() < 2 {
+                name.to_string()
+            } else {
+                // A number is skipped when another profile is already called that.
+                (1..)
+                    .map(|n| format!("{name} ({n})"))
+                    .find(|s| !names.contains(&s.as_str()) && !shown.contains(s))
+                    .unwrap()
+            };
+            shown.push(next);
+        }
+        shown
+    }
     pub fn identify(voice: &[f32], profiles: &[Self]) -> Option<String> {
         Self::recognize(voice, profiles).map(Self::label)
     }
@@ -369,6 +388,31 @@ mod tests {
             Selection::paragraph(&turns[1..]).claim(&mut turns, &[profile("Unknown")], 0, true);
         assert!(known.is_empty());
         assert_eq!(turns[0].speaker, "Unknown");
+    }
+
+    #[test]
+    fn profiles_with_the_same_name_are_shown_apart() {
+        // The spaces and the number may be typed in Settings.
+        let shown = |names: &[&str]| {
+            let profiles: Vec<_> = names
+                .iter()
+                .map(|name| {
+                    let mut p = profile("Lee");
+                    p.name = name.to_string();
+                    p
+                })
+                .collect();
+            Profile::display_names(&profiles)
+        };
+        assert_eq!(shown(&["Kim", "Lee"]), ["Kim", "Lee"]);
+        assert_eq!(
+            shown(&["Kim", "Lee", "Kim "]),
+            ["Kim (1)", "Lee", "Kim (2)"]
+        );
+        assert_eq!(
+            shown(&["Kim", "Kim (1)", "Kim"]),
+            ["Kim (2)", "Kim (1)", "Kim (3)"]
+        );
     }
 
     #[test]
