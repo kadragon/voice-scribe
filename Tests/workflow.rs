@@ -637,6 +637,49 @@ fn paragraphs_join_one_speaker_and_split_at_pauses_and_length() {
 }
 
 #[test]
+fn a_name_stored_with_spaces_loads_unchanged_and_is_used_without_them() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, mut e) = fixture(root)?;
+    let mut p = Profile::enroll("A", vec![1., 0.], true)?;
+    p.calibrate(&[vec![0.9, 0.2]], &[vec![0., 1.]])?;
+    p.name = "A ".into();
+    s.profiles = vec![p];
+    let settings = root.join("settings.json");
+    save(&settings, &s)?;
+    e.turns[0].speaker = "A ".into();
+    e.save(root)?;
+
+    let stored = fs::read(&settings)?;
+    let (loaded, entries) = load(root)?;
+    save(&settings, &loaded)?;
+    assert_eq!(fs::read(&settings)?, stored);
+    assert_eq!(entries[0].turns, e.turns);
+    assert_eq!(
+        Profile::identify(&[1., 0.], &loaded.profiles).as_deref(),
+        Some("A")
+    );
+
+    let note = render(&e, DEFAULT, false)?;
+    assert!(note.contains("**A** First Last"));
+    assert!(note.contains("participants: A\n"));
+    let mut edited = e.clone();
+    e.rename_speaker(&mut edited, 1, "B");
+    assert!(edited.turns.iter().all(|t| t.speaker == "B"));
+
+    // Applying the same name to all turns keeps their links to the profile.
+    for t in &mut e.turns {
+        t.profile = Some(e.id);
+    }
+    let mut edited = e.clone();
+    e.rename_speaker(&mut edited, 1, "A");
+    let before = e.turns.clone();
+    e.apply_edit(edited);
+    assert_eq!(e.turns, before);
+    Ok(())
+}
+
+#[test]
 fn turns_saved_without_a_profile_link_load_and_save_unchanged() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (_, mut e) = fixture(dir.path())?;
