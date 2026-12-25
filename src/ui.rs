@@ -1422,7 +1422,7 @@ impl App {
             return;
         };
         let e = &mut self.entries[i];
-        let (known, unknown) =
+        let (known, named, unknown) =
             o.selection
                 .claim(&mut e.turns, &self.settings.profiles, profile, sampled);
         let (path, available) = (e.audio.clone(), e.available());
@@ -1430,7 +1430,7 @@ impl App {
         self.persist(i);
         self.publish(i, Choice::Auto);
         if available {
-            self.submit(Job::Learn(profile, path, known, unknown));
+            self.submit(Job::Learn(profile, path, known, named, unknown));
         }
     }
 

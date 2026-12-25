@@ -395,8 +395,10 @@ impl App {
                             self.configure();
                         }
                     }
-                    Outcome::Learned(i, known, unknown) => {
-                        if let Some(p) = self.settings.profiles.get_mut(i) {
+                    Outcome::Learned(i, mut known, named, unknown) => {
+                        if i < self.settings.profiles.len() {
+                            known.extend(Profile::confirm(&self.settings.profiles, i, named));
+                            let p = &mut self.settings.profiles[i];
                             match p.learn(&known, &unknown) {
                                 Ok(Learning::Updated) => self.configure(),
                                 Ok(Learning::KeptPrevious) => {
