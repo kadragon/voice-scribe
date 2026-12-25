@@ -627,19 +627,33 @@ fn turns_saved_without_a_profile_link_load_and_save_unchanged() -> Result<()> {
 #[test]
 fn renaming_all_turns_leaves_another_profile_with_the_same_name_alone() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (s, mut e) = fixture(dir.path())?;
-    let other = Some(Entry::new(&s).id);
-    e.turns.push(e.turns[0].clone());
-    e.turns.push(e.turns[0].clone());
-    e.turns[0].profile = Some(e.id);
-    e.turns[1].profile = other;
-    e.turns[2].profile = Some(e.id);
-    let mut edited = e.clone();
-    e.rename_speaker(&mut edited, 0, "B");
-    e.apply_edit(edited);
-    let turns: Vec<_> = e.turns.iter().map(|t| (&*t.speaker, t.profile)).collect();
-    // The unlinked last turn may be either person's and follows the name, as before.
-    assert_eq!(turns, [("B", None), ("A", other), ("B", None), ("B", None)]);
+    let (s, e) = fixture(dir.path())?;
+    let (link, other) = (Some(e.id), Some(Entry::new(&s).id));
+    let renamed = |links: [Option<_>; 4], k: usize| {
+        let mut e = e.clone();
+        e.turns = links
+            .map(|profile| Turn {
+                profile,
+                ..e.turns[0].clone()
+            })
+            .into();
+        let mut edited = e.clone();
+        e.rename_speaker(&mut edited, k, "B");
+        e.apply_edit(edited);
+        let turns = e.turns.into_iter();
+        turns.map(|t| (t.speaker, t.profile)).collect::<Vec<_>>()
+    };
+    let a = |link| ("A".to_string(), link);
+    let b = ("B".to_string(), None);
+    let two = [link, other, link, None];
+    assert_eq!(renamed(two, 0), [b.clone(), a(other), b.clone(), a(None)]);
+    // An unlinked turn may be either person's, so it takes neither of them along.
+    assert_eq!(renamed(two, 3), [a(link), a(other), a(link), b.clone()]);
+    // With one profile behind the name, all turns of that name follow.
+    assert_eq!(
+        renamed([link, None, link, None], 1),
+        [(); 4].map(|_| b.clone())
+    );
     Ok(())
 }
 

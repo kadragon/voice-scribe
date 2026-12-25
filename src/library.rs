@@ -355,9 +355,18 @@ impl Entry {
     }
 
     /// Give all turns by the speaker of turn `k` a new name in an edited copy of this entry.
+    /// When two profiles share the old name, only turns with the same link are that speaker's.
     pub fn rename_speaker(&self, edited: &mut Self, k: usize, name: &str) {
+        let picked = &self.turns[k];
+        let mut links = self
+            .turns
+            .iter()
+            .filter(|t| t.speaker == picked.speaker)
+            .filter_map(|t| t.profile);
+        let first = links.next();
+        let shared = links.any(|link| Some(link) != first);
         for (t, old) in edited.turns.iter_mut().zip(&self.turns) {
-            if old.may_share_speaker(&self.turns[k]) {
+            if old.speaker == picked.speaker && (!shared || old.profile == picked.profile) {
                 t.speaker = name.into();
             }
         }
