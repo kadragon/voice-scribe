@@ -501,7 +501,7 @@ impl App {
 
     fn import_file(&mut self) {
         if let Some(path) = audio().pick_file() {
-            let result = Entry::import(&self.settings, path, None).and_then(|e| self.add(e));
+            let result = Entry::import(&self.settings, path).and_then(|e| self.add(e));
             self.sweep_result(result);
         }
     }
@@ -1463,15 +1463,15 @@ impl App {
             return;
         };
         let e = &mut self.entries[i];
-        let (known, named, unknown) =
-            o.selection
-                .claim(&mut e.turns, &self.settings.profiles, profile, sampled);
+        let samples = o
+            .selection
+            .claim(&mut e.turns, &self.settings.profiles, profile, sampled);
         let (path, available) = (e.audio.clone(), e.available());
         e.phase = Phase::Exporting;
         self.persist(i);
         self.publish(i, Choice::Auto);
         if available {
-            self.submit(Job::Learn(profile, path, known, named, unknown));
+            self.submit(Job::Learn(profile, path, samples));
         }
     }
 
@@ -1731,28 +1731,26 @@ impl App {
         }
         ui.separator();
         let can_enroll = available && !self.busy && speaker::path(&self.root).is_file();
-        let groups = paragraphs(&e.turns);
+        let paragraphs = paragraphs(&e.turns);
         let mut rows = std::mem::take(&mut self.screen.rows);
-        rows.show(ui, e.id, false, groups.len(), |ui, g| {
-            let group = &e.turns[groups[g].clone()];
-            let t = &group[0];
+        rows.show(ui, e.id, false, paragraphs.len(), |ui, k| {
+            let p = &paragraphs[k];
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(available, Button::new(clock(t.start)).small())
+                    .add_enabled(available, Button::new(clock(p.start())).small())
                     .clicked()
                 {
-                    play = Some(t.start);
+                    play = Some(p.start());
                 }
-                ui.label(RichText::new(t.name()).strong().color(GREEN));
+                ui.label(RichText::new(p.name()).strong().color(GREEN));
                 if ui
                     .add_enabled(can_enroll, Button::new(tr("Enroll…", "화자 등록…")).small())
                     .clicked()
                 {
-                    enroll = Some(Selection::paragraph(group));
+                    enroll = Some(Selection::paragraph(p));
                 }
             });
-            let text: Vec<_> = group.iter().map(|t| t.text.trim()).collect();
-            ui.label(text.join(" "));
+            ui.label(p.text());
             ui.add_space(4.);
         });
         self.screen.rows = rows;
@@ -1887,7 +1885,7 @@ mod tests {
         let origin = |id| {
             Some(Origin {
                 id,
-                selection: Selection::paragraph(&[Turn::default()]),
+                selection: Selection::paragraph(&paragraphs(&[Turn::default()])[0]),
             })
         };
         let (first, second) = (Uuid::new_v4(), Uuid::new_v4());

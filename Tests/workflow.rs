@@ -4,7 +4,7 @@ use voice_scribe::{
     engine::*,
     library::*,
     notes::*,
-    speaker::{Learning, Profile},
+    speaker::{Learning, Profile, Samples},
 };
 const NOW: i64 = 1700000000;
 fn fixture(root: &Path) -> Result<(Settings, Entry)> {
@@ -113,7 +113,7 @@ fn protected_retention_and_replacements() -> Result<()> {
         let other = vec![13; bytes.len()];
         fs::write(&e.audio, &other)?;
         e.expire(days, at)?;
-        let mut imported = Entry::import(&s, e.audio.clone(), None)?;
+        let mut imported = Entry::import(&s, e.audio.clone())?;
         imported.turns = e.turns;
         imported.trash = true;
         publish(root, &mut imported, &s, Choice::Auto, NOW)?;
@@ -486,7 +486,7 @@ fn nearby_rooms_and_private_coordinates() -> Result<()> {
         assert!(room.nearby(37.12345, 127.65432));
         assert!(!room.nearby(37.12545, 127.65432));
     }
-    let mut imported = Entry::import(&s, e.audio.clone(), None)?;
+    let mut imported = Entry::import(&s, e.audio.clone())?;
     imported.turns = e.turns.clone();
     for item in [&mut imported, &mut e] {
         publish(root, item, &s, Choice::Auto, NOW)?;
@@ -523,16 +523,27 @@ fn nearby_rooms_and_private_coordinates() -> Result<()> {
 
 #[test]
 fn recording_calibration_preserves_a_working_profile() -> Result<()> {
-    let mut profile = Profile::enroll("A", vec![1., 0.], true)?;
-    let known = [vec![0.9, 0.2]];
-    let ambiguous = [vec![0.9, 0.3]];
-    let error = profile.learn(&known, &ambiguous).unwrap_err();
+    let mut profiles = [Profile::enroll("A", vec![1., 0.], true)?];
+    let mut learn = |unknown: [f32; 2]| {
+        let samples = Samples {
+            known: vec![vec![0.9, 0.2]],
+            named: vec![],
+            unknown: vec![unknown.into()],
+        };
+        let learned = Profile::learn(&mut profiles, 0, samples);
+        (learned, profiles[0].clone())
+    };
+    let ambiguous = [0.9, 0.3];
+    let (error, profile) = learn(ambiguous);
+    let error = error.unwrap_err();
     assert_eq!(error.to_string(), "Insufficient separation");
     assert_eq!(profile.threshold, None);
 
-    assert_eq!(profile.learn(&known, &[vec![0., 1.]])?, Learning::Updated);
+    let (updated, profile) = learn([0., 1.]);
+    assert_eq!(updated?, Learning::Updated);
     let threshold = profile.threshold.unwrap();
-    assert_eq!(profile.learn(&known, &ambiguous)?, Learning::KeptPrevious);
+    let (kept, profile) = learn(ambiguous);
+    assert_eq!(kept?, Learning::KeptPrevious);
     assert_eq!(profile.threshold, Some(threshold));
     assert_eq!(
         Profile::identify(&[1., 0.], &[profile]).as_deref(),
@@ -632,7 +643,10 @@ fn paragraphs_join_one_speaker_and_split_at_pauses_and_length() {
         turn(46, 47, "A"),
     ];
     // Speaker change, a 2 s pause, then a paragraph capped at 40 s.
-    assert_eq!(paragraphs(&turns), [0..2, 2..3, 3..4, 4..7, 7..8]);
+    let found = paragraphs(&turns);
+    let lengths: Vec<_> = found.iter().map(|p| p.turns().len()).collect();
+    assert_eq!(lengths, [2, 1, 1, 3, 1]);
+    assert_eq!(found[3].start(), 6 * RATE);
     assert!(paragraphs(&[]).is_empty());
 }
 
@@ -693,7 +707,7 @@ fn turns_saved_without_a_profile_link_load_and_save_unchanged() -> Result<()> {
     e.save(dir.path())?;
     let (_, entries) = load(dir.path())?;
     assert_eq!(entries[0].turns, e.turns);
-    assert_eq!(paragraphs(&e.turns), [0..2]);
+    assert_eq!(paragraphs(&e.turns).len(), 1);
     Ok(())
 }
 
@@ -787,7 +801,7 @@ fn undated_import_keeps_recording_time_blank() -> Result<()> {
     let root = dir.path();
     let (mut s, e) = fixture(root)?;
     s.template = "Date [{{date}}] Time [{{time}}]\n{{transcript}}".into();
-    let mut imported = Entry::import(&s, e.audio, None)?;
+    let mut imported = Entry::import(&s, e.audio)?;
     imported.turns = e.turns;
     publish(root, &mut imported, &s, Choice::Auto, NOW)?;
     let note = fs::read_to_string(imported.receipt.unwrap().path)?;

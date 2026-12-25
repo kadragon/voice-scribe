@@ -14,7 +14,7 @@ use uuid::Uuid;
 use voice_scribe::{
     engine::*,
     library::*,
-    speaker::{self, Profile, Ranges, Speaker},
+    speaker::{self, Profile, Samples, Speaker},
 };
 
 pub struct Jobs {
@@ -26,8 +26,8 @@ pub enum Job {
     Download(Option<Model>),
     Voice(PathBuf, Option<(usize, usize)>),
     Calibrate(usize, Vec<PathBuf>, Vec<PathBuf>),
-    /// Calibrate a profile from turns of one recording, grouped by `Selection::claim`.
-    Learn(usize, PathBuf, Ranges, Ranges, Ranges),
+    /// Calibrate a profile from turns of one recording.
+    Learn(usize, PathBuf, Samples<(usize, usize)>),
     Remove(Option<Model>),
 }
 pub enum Event {
@@ -43,7 +43,7 @@ pub enum Outcome {
     Installed(Option<Model>),
     Voice(Vec<f32>),
     Calibration(usize, Vec<Vec<f32>>, Vec<Vec<f32>>),
-    Learned(usize, Vec<Vec<f32>>, Vec<Vec<f32>>, Vec<Vec<f32>>),
+    Learned(usize, Samples<Vec<f32>>),
     Error(String),
     Removed,
 }
@@ -172,14 +172,8 @@ impl Worker {
                 };
                 Outcome::Calibration(i, voices(known)?, voices(unknown)?)
             }
-            Job::Learn(i, path, known, named, unknown) => {
-                // One call for all groups, so the recording is decoded once.
-                let groups = [known, named, unknown];
-                let mut voices = self.voices(&path, &groups.concat())?.into_iter();
-                // Turns too short or silent to embed are skipped rather than failing the batch.
-                let [known, named, unknown] =
-                    groups.map(|g| voices.by_ref().take(g.len()).flatten().collect());
-                Outcome::Learned(i, known, named, unknown)
+            Job::Learn(i, path, samples) => {
+                Outcome::Learned(i, samples.voices(|ranges| self.voices(&path, ranges))?)
             }
             Job::Remove(model) => {
                 if let Some(m) = model {
@@ -241,7 +235,7 @@ mod tests {
         let (s, _) = load(root)?;
         let source = root.join("source.wav");
         wave(&source, std::iter::repeat_n(700, RATE))?;
-        let entry = Entry::import(&s, source.clone(), None)?;
+        let entry = Entry::import(&s, source.clone())?;
         let id = entry.id;
         fs::write(Model::Base.path(root), "fixture")?;
         fs::write(speaker::path(root), "fixture")?;
@@ -255,8 +249,15 @@ mod tests {
             Job::Transcribe(Box::new(entry), vec![]),
             Job::Voice(source.clone(), None),
             Job::Calibrate(3, vec![source.clone()], vec![]),
-            Job::Learn(3, source.clone(), vec![(0, RATE)], vec![], vec![]),
-            Job::Learn(3, source, vec![], vec![], vec![]),
+            Job::Learn(
+                3,
+                source.clone(),
+                Samples {
+                    known: vec![(0, RATE)],
+                    ..Default::default()
+                },
+            ),
+            Job::Learn(3, source, Samples::default()),
             Job::Remove(None),
         ] {
             tx.send(job)?;
@@ -269,8 +270,8 @@ mod tests {
                     assert!(known.is_empty() && unknown.is_empty());
                     "calibration".into()
                 }
-                Event::Done(Outcome::Learned(3, known, named, unknown)) => {
-                    assert!(known.is_empty() && named.is_empty() && unknown.is_empty());
+                Event::Done(Outcome::Learned(3, voices)) => {
+                    assert_eq!(voices, Samples::default());
                     "learned".into()
                 }
                 Event::Done(Outcome::Removed) => "removed".into(),
@@ -343,7 +344,7 @@ mod tests {
             let source = fs::canonicalize(format!(".build/samples/{i}.wav"))?;
             let before = fs::read(&source)?;
             let mut e = if i % 2 == 0 {
-                Entry::import(&s, source.clone(), None)?
+                Entry::import(&s, source.clone())?
             } else {
                 let e = Entry::new(&s);
                 platform.decode(&source, &e.journal())?;
@@ -376,7 +377,7 @@ mod tests {
 
         let source = root.join("silence.wav");
         wave(&source, std::iter::repeat_n(0, RATE * 2))?;
-        let silent = Entry::import(&s, source.clone(), None)?;
+        let silent = Entry::import(&s, source.clone())?;
         let mut missing = silent.clone();
         missing.audio = root.join("unavailable.wav");
         for (mut e, expected) in [
