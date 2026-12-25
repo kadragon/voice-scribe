@@ -542,6 +542,34 @@ fn recording_calibration_preserves_a_working_profile() -> Result<()> {
 }
 
 #[test]
+fn a_profile_stored_without_a_name_loads_unchanged_and_names_no_turn() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, _) = fixture(root)?;
+    let settings = root.join("settings.json");
+    let mut p = Profile::enroll("A", vec![1., 0.], true)?;
+    p.calibrate(&[vec![0.9, 0.2]], &[vec![0., 1.]])?;
+    for name in ["", " "] {
+        p.name = name.into();
+        s.profiles = vec![p.clone()];
+        save(&settings, &s)?;
+        let stored = fs::read(&settings)?;
+        let (mut loaded, _) = load(root)?;
+        assert_eq!(loaded.profiles[0].name, name);
+        assert_eq!(Profile::identify(&[1., 0.], &loaded.profiles), None);
+        save(&settings, &loaded)?;
+        assert_eq!(fs::read(&settings)?, stored);
+        // The enrolled voice and its calibration work again once it has a name.
+        loaded.profiles[0].name = "B".into();
+        assert_eq!(
+            Profile::identify(&[1., 0.], &loaded.profiles).as_deref(),
+            Some("B")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn uncertain_voices_and_corrected_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

@@ -360,6 +360,38 @@ impl Enrollment {
     }
 }
 
+/// The name of a saved profile while its field has focus.
+struct Rename {
+    field: egui::Id,
+    before: String,
+    text: String,
+}
+/// Edits the name of a saved profile. The field may be empty while typing, but the profile
+/// then gets back the name it had, so leaving at any moment never stores a blank name.
+fn profile_name(ui: &mut Ui, field: egui::Id, draft: &mut Option<Rename>, name: &mut String) {
+    let focused = ui.memory(|m| m.has_focus(field));
+    let current = draft.take_if(|d| d.field == field).filter(|_| focused);
+    let mut text = current.as_ref().map_or(&*name, |d| &d.text).clone();
+    let changed = ui.add(TextEdit::singleline(&mut text).id(field)).changed();
+    if !changed {
+        if current.is_some() {
+            *draft = current;
+        }
+        return;
+    }
+    let before = current.map_or_else(|| name.clone(), |d| d.before);
+    *name = if text.trim().is_empty() {
+        before.clone()
+    } else {
+        text.clone()
+    };
+    *draft = Some(Rename {
+        field,
+        before,
+        text,
+    });
+}
+
 /// Measured transcript row heights, so off-screen rows only reserve space.
 #[derive(Default)]
 struct Rows {
@@ -400,6 +432,7 @@ pub struct Screen {
     focus_search: bool,
     pub mark: String,
     pub enrollment: Enrollment,
+    rename: Option<Rename>,
     tab: SettingsTab,
     filter: LibraryFilter,
     query: String,
@@ -431,6 +464,7 @@ impl Screen {
             focus_search: false,
             mark: String::new(),
             enrollment: Enrollment::default(),
+            rename: None,
             tab: SettingsTab::General,
             filter: LibraryFilter::All,
             query: String::new(),
@@ -1283,11 +1317,15 @@ impl App {
                             o.selection.speaker()
                         ),
                     );
-                    if !self.settings.profiles.is_empty() {
+                    if self.settings.profiles.iter().any(Profile::is_named) {
                         ui.horizontal_wrapped(|ui| {
                             muted(ui, tr("Existing speaker:", "기존 화자로 지정:"));
                             let names = Profile::display_names(&self.settings.profiles);
                             for (k, name) in names.iter().enumerate() {
+                                // Earlier versions could store a profile without a name.
+                                if !self.settings.profiles[k].is_named() {
+                                    continue;
+                                }
                                 if ui.button(name).clicked() {
                                     existing = Some(k);
                                 }
@@ -1343,7 +1381,8 @@ impl App {
         for (i, name) in names.iter().enumerate() {
             ui.horizontal(|ui| {
                 let p = &mut self.settings.profiles[i];
-                ui.text_edit_singleline(&mut p.name);
+                let field = egui::Id::new(("profile name", i));
+                profile_name(ui, field, &mut self.screen.rename, &mut p.name);
                 muted(
                     ui,
                     if p.threshold.is_some() {
@@ -1400,6 +1439,8 @@ impl App {
         }
         if let Some(i) = remove {
             self.settings.profiles.remove(i);
+            // The rows below moved up, so a draft would belong to another profile.
+            self.screen.rename = None;
         }
     }
 
@@ -1884,6 +1925,65 @@ mod tests {
         draft.start(origin(first));
         draft.start(None);
         assert!(draft.origin.is_none());
+    }
+
+    #[test]
+    fn clearing_a_profile_name_never_stores_a_blank_one() {
+        use egui::{Event, Key, Modifiers};
+        let ctx = egui::Context::default();
+        let field = egui::Id::new("field");
+        let mut draft = None;
+        let mut name = String::from("Lee");
+        let mut frame = |events: Vec<Event>, name: &mut String| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| profile_name(ui, field, &mut draft, name));
+            });
+            draft.as_ref().map(|d| d.text.clone())
+        };
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let text = |s: &str| Event::Text(s.into());
+        let focus = || ctx.memory_mut(|m| m.request_focus(field));
+
+        frame(vec![], &mut name);
+        focus();
+        frame(vec![], &mut name);
+        // Whatever moment the screen is left at, the stored name is not blank.
+        for shorter in ["Le", "L", "Lee"] {
+            frame(vec![key(Key::Backspace)], &mut name);
+            assert_eq!(name, shorter);
+        }
+        assert_eq!(frame(vec![text(" ")], &mut name).as_deref(), Some(" "));
+        assert_eq!(name, "Lee");
+
+        // Leaving the field shows the stored name again.
+        assert_eq!(frame(vec![key(Key::Escape)], &mut name), None);
+        assert_eq!(name, "Lee");
+
+        // A cleared field still takes a new name.
+        focus();
+        frame(vec![], &mut name);
+        let all = Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        let cleared = frame(vec![all, key(Key::Backspace)], &mut name);
+        assert_eq!((cleared.as_deref(), &*name), (Some(""), "Lee"));
+        frame(vec![text("Kim")], &mut name);
+        assert_eq!(name, "Kim");
     }
 
     #[test]
