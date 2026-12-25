@@ -342,6 +342,18 @@ impl Entry {
             }
     }
 
+    /// Replace this entry with an edited copy and request export. A turn whose speaker name
+    /// was changed by hand no longer belongs to the profile that named it.
+    pub fn apply_edit(&mut self, mut edited: Self) {
+        for (k, t) in edited.turns.iter_mut().enumerate() {
+            if self.turns.get(k).is_none_or(|old| old.speaker != t.speaker) {
+                t.profile = None;
+            }
+        }
+        edited.phase = Phase::Exporting;
+        *self = edited;
+    }
+
     /// Stage one transcribed chunk ending at frame `end`.
     pub fn record_chunk(&mut self, end: usize, turns: Vec<Turn>) {
         self.progress = end;

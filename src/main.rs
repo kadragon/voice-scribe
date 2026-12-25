@@ -594,6 +594,7 @@ mod tests {
             end: 16,
             text: "Synthetic speech".into(),
             speaker: String::new(),
+            profile: None,
         });
         assert_eq!(entry.retention(7, 0), Retention::Pending);
         let completed = 1_700_000_000;
