@@ -1404,7 +1404,7 @@ impl App {
         let e = &mut self.entries[i];
         let (known, unknown) =
             o.selection
-                .claim(&mut e.turns, &self.settings.profiles[profile], sampled);
+                .claim(&mut e.turns, &self.settings.profiles, profile, sampled);
         let (path, available) = (e.audio.clone(), e.available());
         e.phase = Phase::Exporting;
         self.persist(i);
