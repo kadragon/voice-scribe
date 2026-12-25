@@ -3,7 +3,10 @@ use anyhow::{Result, ensure};
 use diarization::embed::EmbedModel;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -69,15 +72,9 @@ impl Profile {
         turn.speaker = self.label();
         turn.profile = Some(self.id());
     }
-    /// The label this person's turns carry. A name that reads as an automatic label is
-    /// marked, so the person is never taken for the anonymous voice of the same label.
-    /// A name that already ends in the mark gets another, so two names never share a label.
+    /// The label this person's turns carry.
     fn label(&self) -> String {
-        if is_automatic(self.name.trim_end_matches(MARK)) {
-            format!("{}{MARK}", self.name)
-        } else {
-            self.name.clone()
-        }
+        person_label(&self.name)
     }
     pub fn calibrate(&mut self, known: &[Vec<f32>], unknown: &[Vec<f32>]) -> Result<()> {
         self.threshold = None;
@@ -180,6 +177,28 @@ fn is_cluster(speaker: &str) -> bool {
 fn is_automatic(speaker: &str) -> bool {
     speaker == UNKNOWN || is_cluster(speaker)
 }
+/// The label for a person's name, without the spaces typed around it. A name that reads as
+/// an automatic label is marked, so the person is never taken for the anonymous voice of the
+/// same label. A name that already ends in the mark gets another, so two names never share
+/// a label.
+fn person_label(name: &str) -> String {
+    let name = name.trim();
+    if is_automatic(name.trim_end_matches(MARK)) {
+        format!("{name}{MARK}")
+    } else {
+        name.into()
+    }
+}
+/// The label to show and compare for a turn's stored speaker. Earlier versions kept the
+/// spaces around a renamed profile's name. Automatic labels have none, so a label with
+/// spaces is a person's name.
+pub fn clean_label(speaker: &str) -> Cow<'_, str> {
+    if speaker.trim() == speaker {
+        speaker.into()
+    } else {
+        person_label(speaker).into()
+    }
+}
 /// Label turns when no speaker model is installed.
 pub fn label_unknown(turns: &mut [Turn]) {
     for t in turns {
@@ -254,13 +273,13 @@ impl Selection {
             let link = t
                 .profile
                 .filter(|link| ids.iter().filter(|id| *id == link).count() < 2);
-            let selected = t.speaker == self.turn.speaker
+            let selected = t.name() == self.turn.name()
                 && (cluster || (self.span.0 <= t.start && t.end <= self.span.1));
             let own = link == Some(id);
             let by_name = link.is_none()
-                && t.speaker == name
+                && t.name() == name
                 && !shared
-                && (!sampled || (self.turn.speaker == name && self.turn.profile.is_none()));
+                && (!sampled || (self.turn.name() == name && self.turn.profile.is_none()));
             // Whether a turn that carries the same name is certainly someone else's.
             let namesake = match link {
                 Some(link) => ids.contains(&link),
@@ -275,7 +294,7 @@ impl Selection {
             } else if t.speaker != UNKNOWN
                 // The corrected label's remaining turns may be mislabeled too.
                 && !t.may_share_speaker(&self.turn)
-                && (t.speaker != name || namesake)
+                && (t.name() != name || namesake)
             {
                 unknown.push((t.start, t.end));
             }
@@ -417,6 +436,48 @@ mod tests {
             Selection::paragraph(&turns[1..]).claim(&mut turns, &[profile("Unknown")], 0, true);
         assert!(known.is_empty());
         assert_eq!(turns[0].speaker, "Unknown");
+    }
+
+    #[test]
+    fn spaces_around_a_renamed_profile_do_not_reach_turns_or_split_the_person() {
+        let mut lee = profile("Kim");
+        lee.name = " Lee ".into();
+        // The first two turns were named before this rename and by an earlier version.
+        let stored = vec![
+            turn(0, 3, "Lee"),
+            turn(3, 2, " Lee "),
+            turn(10, 5, "Speaker 1"),
+            turn(20, 4, "Park"),
+        ];
+        let mut turns = stored.clone();
+        let (known, named, unknown) =
+            Selection::paragraph(&turns[2..3]).claim(&mut turns, &[lee], 0, false);
+        assert_eq!(turns[2].speaker, "Lee");
+        assert_eq!(known, [(10, 15)]);
+        assert_eq!(named, [(0, 3), (3, 5)]);
+        assert_eq!(unknown, [(20, 24)]);
+        assert_eq!(turns[..2], stored[..2]);
+
+        // Both spellings read as one paragraph, and assigning it names all of it.
+        assert_eq!(paragraphs(&turns), [0..3, 3..4]);
+        Selection::paragraph(&turns[..2]).claim(&mut turns, &[profile("Kim")], 0, false);
+        let speakers: Vec<_> = turns.iter().map(|t| t.speaker.as_str()).collect();
+        assert_eq!(speakers, ["Kim", "Kim", "Lee", "Park"]);
+
+        // Without its spaces such a name may read as an automatic label.
+        let mut person = profile("Kim");
+        person.name = "Speaker 1 ".into();
+        let mut turns = vec![
+            turn(0, 3, "Speaker 1 "),
+            turn(3, 5, "Speaker 1"),
+            turn(20, 4, "Speaker 2"),
+        ];
+        assert_eq!(paragraphs(&turns), [0..1, 1..2, 2..3]);
+        let (_, named, unknown) =
+            Selection::paragraph(&turns[2..]).claim(&mut turns, &[person], 0, false);
+        assert_eq!(turns[2].speaker, "Speaker 1 (profile)");
+        assert_eq!(named, [(0, 3)]);
+        assert_eq!(unknown, [(3, 8)]);
     }
 
     #[test]

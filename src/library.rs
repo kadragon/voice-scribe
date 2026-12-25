@@ -361,12 +361,12 @@ impl Entry {
         let mut links = self
             .turns
             .iter()
-            .filter(|t| t.speaker == picked.speaker)
+            .filter(|t| t.name() == picked.name())
             .filter_map(|t| t.profile);
         let first = links.next();
         let shared = links.any(|link| Some(link) != first);
         for (t, old) in edited.turns.iter_mut().zip(&self.turns) {
-            if old.speaker == picked.speaker && (!shared || old.profile == picked.profile) {
+            if old.name() == picked.name() && (!shared || old.profile == picked.profile) {
                 t.speaker = name.into();
             }
         }

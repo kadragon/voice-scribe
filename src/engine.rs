@@ -135,9 +135,13 @@ pub struct Turn {
     pub profile: Option<uuid::Uuid>,
 }
 impl Turn {
+    /// The speaker's name without the spaces that earlier versions could store around it.
+    pub fn name(&self) -> std::borrow::Cow<'_, str> {
+        crate::speaker::clean_label(&self.speaker)
+    }
     /// Whether both turns carry one name and no link shows two people behind it.
     pub fn may_share_speaker(&self, other: &Self) -> bool {
-        self.speaker == other.speaker
+        self.name() == other.name()
             && (self.profile.is_none() || other.profile.is_none() || self.profile == other.profile)
     }
 }

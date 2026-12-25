@@ -40,8 +40,8 @@ pub fn render(e: &Entry, template: &str, link: bool) -> Result<String> {
     let names = e
         .turns
         .iter()
-        .filter(|t| !t.speaker.is_empty())
-        .map(|t| t.speaker.as_str())
+        .map(|t| t.name())
+        .filter(|name| !name.is_empty())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>()
@@ -110,12 +110,7 @@ pub fn render(e: &Entry, template: &str, link: bool) -> Result<String> {
                 let group = &e.turns[g];
                 let text: Vec<_> = group.iter().map(|t| t.text.trim()).collect();
                 let t = &group[0];
-                format!(
-                    "- [{}] **{}** {}",
-                    clock(t.start),
-                    t.speaker,
-                    text.join(" ")
-                )
+                format!("- [{}] **{}** {}", clock(t.start), t.name(), text.join(" "))
             })
             .collect::<Vec<_>>()
             .join("\n"),
