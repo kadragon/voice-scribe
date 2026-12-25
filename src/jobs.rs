@@ -62,6 +62,9 @@ impl Worker {
         Ok(self.speaker.as_mut().unwrap())
     }
     fn voices(&mut self, path: &Path, ranges: &[(usize, usize)]) -> Result<Vec<Result<Vec<f32>>>> {
+        if ranges.is_empty() {
+            return Ok(vec![]);
+        }
         let dir = tempfile::tempdir()?;
         let pcm = dir.path().join("sample");
         self.platform.decode(path, &pcm)?;
@@ -252,7 +255,8 @@ mod tests {
             Job::Transcribe(Box::new(entry), vec![]),
             Job::Voice(source.clone(), None),
             Job::Calibrate(3, vec![source.clone()], vec![]),
-            Job::Learn(3, source, vec![(0, RATE)], vec![], vec![]),
+            Job::Learn(3, source.clone(), vec![(0, RATE)], vec![], vec![]),
+            Job::Learn(3, source, vec![], vec![], vec![]),
             Job::Remove(None),
         ] {
             tx.send(job)?;
@@ -264,6 +268,10 @@ mod tests {
                 Event::Done(Outcome::Calibration(3, known, unknown)) => {
                     assert!(known.is_empty() && unknown.is_empty());
                     "calibration".into()
+                }
+                Event::Done(Outcome::Learned(3, known, named, unknown)) => {
+                    assert!(known.is_empty() && named.is_empty() && unknown.is_empty());
+                    "learned".into()
                 }
                 Event::Done(Outcome::Removed) => "removed".into(),
                 Event::Failed(failed, message) => {
@@ -285,6 +293,7 @@ mod tests {
                 &format!("error: {undecodable}"),
                 &format!("error: {undecodable}"),
                 &format!("error: {undecodable}"),
+                "learned",
                 "removed",
             ]
         );
