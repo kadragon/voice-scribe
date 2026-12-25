@@ -1463,12 +1463,7 @@ impl App {
             });
             self.screen.rows = rows;
             if let Some((k, name)) = rename {
-                let old = &self.entries[i].turns[k].speaker;
-                for (a, b) in edit.turns.iter_mut().zip(&self.entries[i].turns) {
-                    if &b.speaker == old {
-                        a.speaker = name.clone();
-                    }
-                }
+                self.entries[i].rename_speaker(edit, k, &name);
             }
             if save {
                 let edited = self.screen.edit.take().unwrap();

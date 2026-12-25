@@ -625,6 +625,25 @@ fn turns_saved_without_a_profile_link_load_and_save_unchanged() -> Result<()> {
 }
 
 #[test]
+fn renaming_all_turns_leaves_another_profile_with_the_same_name_alone() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (s, mut e) = fixture(dir.path())?;
+    let other = Some(Entry::new(&s).id);
+    e.turns.push(e.turns[0].clone());
+    e.turns.push(e.turns[0].clone());
+    e.turns[0].profile = Some(e.id);
+    e.turns[1].profile = other;
+    e.turns[2].profile = Some(e.id);
+    let mut edited = e.clone();
+    e.rename_speaker(&mut edited, 0, "B");
+    e.apply_edit(edited);
+    let turns: Vec<_> = e.turns.iter().map(|t| (&*t.speaker, t.profile)).collect();
+    // The unlinked last turn may be either person's and follows the name, as before.
+    assert_eq!(turns, [("B", None), ("A", other), ("B", None), ("B", None)]);
+    Ok(())
+}
+
+#[test]
 fn a_speaker_name_typed_by_hand_drops_the_profile_link() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (_, mut e) = fixture(dir.path())?;

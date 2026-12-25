@@ -354,6 +354,15 @@ impl Entry {
         *self = edited;
     }
 
+    /// Give all turns by the speaker of turn `k` a new name in an edited copy of this entry.
+    pub fn rename_speaker(&self, edited: &mut Self, k: usize, name: &str) {
+        for (t, old) in edited.turns.iter_mut().zip(&self.turns) {
+            if old.may_share_speaker(&self.turns[k]) {
+                t.speaker = name.into();
+            }
+        }
+    }
+
     /// Stage one transcribed chunk ending at frame `end`.
     pub fn record_chunk(&mut self, end: usize, turns: Vec<Turn>) {
         self.progress = end;

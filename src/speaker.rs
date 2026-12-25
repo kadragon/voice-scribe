@@ -11,6 +11,9 @@ pub struct Profile {
     pub name: String,
     voice: Vec<f32>,
     pub threshold: Option<f32>,
+    /// Absent for profiles saved before turns were linked to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<Uuid>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -33,11 +36,15 @@ impl Profile {
             name: name.trim().into(),
             voice,
             threshold: None,
+            id: Some(Uuid::new_v4()),
         })
     }
-    /// Identifies this profile across renames. It is derived from the enrolled voice, which
-    /// never changes, so profiles saved before turns had links need no new field.
+    /// Identifies this profile across renames. For a profile saved without an id it is
+    /// derived from the enrolled voice, which never changes, so nothing has to be migrated.
     fn id(&self) -> Uuid {
+        if let Some(id) = self.id {
+            return id;
+        }
         let mut hash = Sha256::new();
         for x in &self.voice {
             hash.update(x.to_le_bytes());
@@ -193,9 +200,14 @@ impl Selection {
         let cluster = is_cluster(&self.turn.speaker);
         let (mut known, mut unknown) = (vec![], vec![]);
         for t in turns {
+            // Two profiles saved without ids share one when enrolled from the same sample.
+            // Their links tell nothing, so only the name counts.
+            let link = t
+                .profile
+                .filter(|link| ids.iter().filter(|id| *id == link).count() < 2);
             let selected = t.speaker == self.turn.speaker
                 && (cluster || (self.span.0 <= t.start && t.end <= self.span.1));
-            let own = match t.profile {
+            let own = match link {
                 Some(link) => link == id,
                 None => {
                     t.speaker == name
@@ -204,7 +216,7 @@ impl Selection {
                 }
             };
             // Whether a turn that carries the same name is certainly someone else's.
-            let namesake = match t.profile {
+            let namesake = match link {
                 Some(link) => ids.contains(&link),
                 None => sampled && shared,
             };
@@ -489,13 +501,42 @@ mod tests {
     #[test]
     fn a_profile_keeps_its_id_when_saved_renamed_and_calibrated() {
         let voice: Vec<f32> = (1..=256).map(|i| (i as f32).sin() / 7.).collect();
-        let saved = Profile::enroll("Kim", voice, true).unwrap();
-        let json = serde_json::to_string(&saved).unwrap();
-        let mut loaded: Profile = serde_json::from_str(&json).unwrap();
-        loaded.name = "Park".into();
-        loaded.threshold = Some(0.5);
-        assert_eq!(loaded.id(), saved.id());
-        assert_ne!(saved.id(), profile("Kim").id());
+        let enrolled = Profile::enroll("Kim", voice, true).unwrap();
+        let mut released = enrolled.clone();
+        released.id = None;
+        assert_ne!(released.id(), enrolled.id());
+        for saved in [enrolled, released] {
+            let json = serde_json::to_string(&saved).unwrap();
+            let mut loaded: Profile = serde_json::from_str(&json).unwrap();
+            // A profile saved without an id stays as it was.
+            assert_eq!(json.contains("\"id\""), saved.id.is_some());
+            assert_eq!(serde_json::to_string(&loaded).unwrap(), json);
+            loaded.name = "Park".into();
+            loaded.threshold = Some(0.5);
+            assert_eq!(loaded.id(), saved.id());
+        }
+    }
+
+    #[test]
+    fn profiles_enrolled_from_the_same_sample_keep_their_turns_apart() {
+        let enrolled = [profile("Kim"), profile("Lee")];
+        let mut released = enrolled.clone();
+        for p in &mut released {
+            p.id = None;
+        }
+        for profiles in [enrolled, released] {
+            let mut turns = vec![
+                turn(0, 2, "Kim"),
+                turn(10, 5, "Lee"),
+                turn(20, 3, "Speaker 1"),
+            ];
+            profiles[0].mark(&mut turns[0]);
+            profiles[1].mark(&mut turns[1]);
+            let (known, unknown) =
+                Selection::paragraph(&turns[2..]).claim(&mut turns, &profiles, 1, false);
+            assert_eq!(known, [(10, 15), (20, 23)]);
+            assert_eq!(unknown, [(0, 2)]);
+        }
     }
 
     #[test]
