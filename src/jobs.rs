@@ -14,7 +14,7 @@ use uuid::Uuid;
 use voice_scribe::{
     engine::*,
     library::*,
-    speaker::{self, Profile, Speaker},
+    speaker::{self, Profile, Ranges, Speaker},
 };
 
 pub struct Jobs {
@@ -26,8 +26,8 @@ pub enum Job {
     Download(Option<Model>),
     Voice(PathBuf, Option<(usize, usize)>),
     Calibrate(usize, Vec<PathBuf>, Vec<PathBuf>),
-    /// Calibrate a profile from turns of one recording: its speaker's turns, then others'.
-    Learn(usize, PathBuf, Vec<(usize, usize)>, Vec<(usize, usize)>),
+    /// Calibrate a profile from turns of one recording, grouped by `Selection::claim`.
+    Learn(usize, PathBuf, Ranges, Ranges, Ranges),
     Remove(Option<Model>),
 }
 pub enum Event {
@@ -43,7 +43,7 @@ pub enum Outcome {
     Installed(Option<Model>),
     Voice(Vec<f32>),
     Calibration(usize, Vec<Vec<f32>>, Vec<Vec<f32>>),
-    Learned(usize, Vec<Vec<f32>>, Vec<Vec<f32>>),
+    Learned(usize, Vec<Vec<f32>>, Vec<Vec<f32>>, Vec<Vec<f32>>),
     Error(String),
     Removed,
 }
@@ -62,6 +62,9 @@ impl Worker {
         Ok(self.speaker.as_mut().unwrap())
     }
     fn voices(&mut self, path: &Path, ranges: &[(usize, usize)]) -> Result<Vec<Result<Vec<f32>>>> {
+        if ranges.is_empty() {
+            return Ok(vec![]);
+        }
         let dir = tempfile::tempdir()?;
         let pcm = dir.path().join("sample");
         self.platform.decode(path, &pcm)?;
@@ -169,12 +172,14 @@ impl Worker {
                 };
                 Outcome::Calibration(i, voices(known)?, voices(unknown)?)
             }
-            Job::Learn(i, path, known, unknown) => {
+            Job::Learn(i, path, known, named, unknown) => {
+                // One call for all groups, so the recording is decoded once.
+                let groups = [known, named, unknown];
+                let mut voices = self.voices(&path, &groups.concat())?.into_iter();
                 // Turns too short or silent to embed are skipped rather than failing the batch.
-                let mut voices = |ranges: Vec<(usize, usize)>| -> Result<Vec<Vec<f32>>> {
-                    Ok(self.voices(&path, &ranges)?.into_iter().flatten().collect())
-                };
-                Outcome::Learned(i, voices(known)?, voices(unknown)?)
+                let [known, named, unknown] =
+                    groups.map(|g| voices.by_ref().take(g.len()).flatten().collect());
+                Outcome::Learned(i, known, named, unknown)
             }
             Job::Remove(model) => {
                 if let Some(m) = model {
@@ -250,7 +255,8 @@ mod tests {
             Job::Transcribe(Box::new(entry), vec![]),
             Job::Voice(source.clone(), None),
             Job::Calibrate(3, vec![source.clone()], vec![]),
-            Job::Learn(3, source, vec![(0, RATE)], vec![]),
+            Job::Learn(3, source.clone(), vec![(0, RATE)], vec![], vec![]),
+            Job::Learn(3, source, vec![], vec![], vec![]),
             Job::Remove(None),
         ] {
             tx.send(job)?;
@@ -262,6 +268,10 @@ mod tests {
                 Event::Done(Outcome::Calibration(3, known, unknown)) => {
                     assert!(known.is_empty() && unknown.is_empty());
                     "calibration".into()
+                }
+                Event::Done(Outcome::Learned(3, known, named, unknown)) => {
+                    assert!(known.is_empty() && named.is_empty() && unknown.is_empty());
+                    "learned".into()
                 }
                 Event::Done(Outcome::Removed) => "removed".into(),
                 Event::Failed(failed, message) => {
@@ -283,6 +293,7 @@ mod tests {
                 &format!("error: {undecodable}"),
                 &format!("error: {undecodable}"),
                 &format!("error: {undecodable}"),
+                "learned",
                 "removed",
             ]
         );
