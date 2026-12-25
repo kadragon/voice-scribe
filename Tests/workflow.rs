@@ -787,6 +787,23 @@ fn saving_edit_preserves_speaker_assignments() -> Result<()> {
 }
 
 #[test]
+fn bulk_rename_skips_turns_reassigned_during_edit() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_, mut e) = fixture(dir.path())?;
+    let original = e.clone();
+    let mut edited = original.clone();
+    e.turns[0].speaker = "Kim".into();
+    e.turns[0].profile = Some(e.id);
+
+    e.rename_speaker(&mut edited, 1, "Lee");
+    e.apply_edit(&original, edited);
+    assert_eq!(e.turns[0].speaker, "Kim");
+    assert_eq!(e.turns[0].profile, Some(e.id));
+    assert_eq!(e.turns[1].speaker, "Lee");
+    Ok(())
+}
+
+#[test]
 fn a_speaker_name_typed_by_hand_drops_the_profile_link() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (_, mut e) = fixture(dir.path())?;

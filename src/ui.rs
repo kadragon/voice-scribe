@@ -1476,7 +1476,7 @@ impl App {
     }
 
     fn detail(&mut self, ui: &mut Ui, i: usize) {
-        if let Some((original, edit)) = self
+        if let Some((_, edit)) = self
             .screen
             .edit
             .as_mut()
@@ -1522,7 +1522,7 @@ impl App {
             });
             self.screen.rows = rows;
             if let Some((k, name)) = rename {
-                original.rename_speaker(edit, k, &name);
+                self.entries[i].rename_speaker(edit, k, &name);
             }
             if save {
                 let (original, edited) = self.screen.edit.take().unwrap();
