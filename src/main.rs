@@ -254,6 +254,7 @@ impl App {
         let id = e.id;
         self.add(e)?;
         self.active = Some(id);
+        self.screen.mark.clear();
         self.paused = false;
         self.place_checked = false;
         self.platform.dispatch(Command::StartRecording {

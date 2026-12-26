@@ -701,6 +701,7 @@ impl App {
                         }
                         ui.add(
                             TextEdit::singleline(&mut self.screen.mark)
+                                .id(egui::Id::new(("bookmark", self.entries[i].id)))
                                 .desired_width(130.)
                                 .hint_text(tr("Bookmark note", "책갈피 메모")),
                         );
