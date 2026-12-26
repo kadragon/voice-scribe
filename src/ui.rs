@@ -287,8 +287,13 @@ fn pick_dir(ui: &mut Ui, label: &str, path: &mut PathBuf) {
         });
     });
 }
+fn is_csv(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+}
 fn terms(path: &Path) -> Result<String> {
-    if path.extension().is_some_and(|x| x == "csv") {
+    if is_csv(path) {
         let mut csv = csv::Reader::from_path(path)?;
         ensure!(
             csv.headers()?.iter().eq(["term"]),
@@ -307,7 +312,7 @@ fn terms(path: &Path) -> Result<String> {
     }
 }
 fn write_terms(path: &Path, hints: &str) -> Result<()> {
-    if path.extension().is_some_and(|x| x == "csv") {
+    if is_csv(path) {
         let mut w = csv::Writer::from_path(path)?;
         w.write_record(["term"])?;
         for line in hints.lines() {
@@ -1981,6 +1986,24 @@ mod tests {
         assert_eq!((cleared.as_deref(), &*name), (Some(""), "Lee"));
         frame(vec![text("Kim")], &mut name);
         assert_eq!(name, "Kim");
+    }
+
+    #[test]
+    fn vocabulary_csv_extension_case() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for ext in ["CSV", "CsV"] {
+            let path = root.path().join(format!("terms.{ext}"));
+            let text = "한국어\nSwift, \"Cohere\"";
+            write_terms(&path, text)?;
+            assert_eq!(
+                fs::read_to_string(&path)?,
+                "term\n한국어\n\"Swift, \"\"Cohere\"\"\"\n"
+            );
+            assert_eq!(terms(&path)?, text);
+            fs::write(&path, "wrong\n한국어\n")?;
+            assert!(terms(&path).is_err());
+        }
+        Ok(())
     }
 
     #[test]
