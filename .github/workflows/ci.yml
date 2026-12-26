@@ -16,7 +16,7 @@ jobs:
     outputs:
       docs-only: ${{ steps.diff.outputs.docs-only }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -42,7 +42,7 @@ jobs:
     if: needs.changes.outputs.docs-only == 'false'
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Identify Xcode
@@ -52,7 +52,7 @@ jobs:
           echo "$version"
           echo "version=$(printf '%s\n' "$version" | paste -sd - -)" >> "$GITHUB_OUTPUT"
       - name: Cache SwiftPM dependencies and SDK modules
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             .build/artifacts
@@ -74,7 +74,7 @@ jobs:
     env:
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Cache Rust test dependencies
@@ -113,7 +113,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Cache Rust release dependencies
@@ -126,7 +126,7 @@ jobs:
         id: engine
         run: echo "image=$ImageVersion" >> "$GITHUB_OUTPUT"
       - name: Cache the pinned whisper.cpp checkout and CMake build
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             .build/whisper.cpp
@@ -183,7 +183,7 @@ jobs:
         run: |
           test -n "$SPARKLE_PRIVATE_KEY"
           printf '%s\n' "$SPARKLE_PRIVATE_KEY" | env -u SPARKLE_PRIVATE_KEY bash scripts/test-update.sh dist/*.dmg --release
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: VoiceScribe
           path: dist/*.dmg
