@@ -360,6 +360,7 @@ impl App {
             Event::Ready(e) => {
                 self.processing = None;
                 if let Some(i) = self.index(Some(e.id)) {
+                    self.screen.enrollment.detach(e.id);
                     self.entries[i] = *e;
                     self.persist(i);
                     self.publish(i, Choice::Auto);

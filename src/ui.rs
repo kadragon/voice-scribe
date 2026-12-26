@@ -350,6 +350,10 @@ impl Enrollment {
     pub fn sampled(&mut self, voice: Vec<f32>) {
         self.voice = Some(voice);
     }
+    /// The sample is still valid, but a speaker label can now refer to someone else.
+    pub(super) fn detach(&mut self, id: Uuid) {
+        self.origin.take_if(|o| o.id == id);
+    }
     fn can_save(&self) -> bool {
         self.voice.is_some() && self.consent && !self.name.trim().is_empty()
     }
@@ -481,6 +485,19 @@ impl Screen {
             sample: example,
             rows: Rows::default(),
         }
+    }
+
+    fn save_edit(&mut self, entry: &mut Entry) {
+        let (original, edited) = self.edit.take().unwrap();
+        if original
+            .turns
+            .iter()
+            .zip(&edited.turns)
+            .any(|(old, new)| old.speaker != new.speaker)
+        {
+            self.enrollment.detach(entry.id);
+        }
+        entry.apply_edit(&original, edited);
     }
 
     fn open_settings(&mut self, tab: SettingsTab) {
@@ -1531,8 +1548,7 @@ impl App {
                 self.entries[i].rename_speaker(edit, k, &name);
             }
             if save {
-                let (original, edited) = self.screen.edit.take().unwrap();
-                self.entries[i].apply_edit(&original, edited);
+                self.screen.save_edit(&mut self.entries[i]);
                 self.persist(i);
                 self.publish(i, Choice::Auto);
             } else if cancel {
@@ -1883,6 +1899,44 @@ mod tests {
         );
         assert_eq!(entry_actions(&e, None), EntryActions::Available);
         Ok(())
+    }
+
+    fn editing_with_enrollment() -> (Screen, Entry) {
+        let mut screen = Screen::new(&Settings::new(Path::new("fixture")));
+        let entry = screen.sample.clone();
+        screen.enrollment.start(Some(Origin {
+            id: entry.id,
+            selection: Selection::paragraph(&paragraphs(&entry.turns)[0]),
+        }));
+        screen.enrollment.sampled(vec![1., 0.]);
+        screen.enrollment.name = "Kim".into();
+        screen.enrollment.consent = true;
+        screen.edit = Some((entry.clone(), entry.clone()));
+        (screen, entry)
+    }
+
+    #[test]
+    fn stale_speaker_selection() {
+        let (mut screen, mut entry) = editing_with_enrollment();
+        screen.edit.as_mut().unwrap().1.turns[0].speaker = "Lee".into();
+        screen.save_edit(&mut entry);
+        assert_eq!(entry.turns[0].speaker, "Lee");
+        let (profile, origin) = screen.enrollment.save().unwrap();
+        assert_eq!(profile.name, "Kim");
+        assert!(origin.is_none());
+    }
+
+    #[test]
+    fn enrollment_selection_survives_unrelated_changes() {
+        let (mut screen, mut entry) = editing_with_enrollment();
+        screen.edit.as_mut().unwrap().1.turns[0].text = "Correction".into();
+        screen.save_edit(&mut entry);
+        screen.enrollment.detach(Uuid::new_v4());
+        assert_eq!(screen.enrollment.close().unwrap().id, entry.id);
+
+        let (mut screen, entry) = editing_with_enrollment();
+        screen.enrollment.detach(entry.id);
+        assert!(screen.enrollment.close().is_none());
     }
 
     #[test]
