@@ -269,6 +269,11 @@ impl Selection {
         (self.turn.start, self.turn.end)
     }
 
+    pub fn includes(&self, t: &Turn) -> bool {
+        t.name() == self.turn.name()
+            && (is_cluster(&self.turn.speaker) || (self.span.0 <= t.start && t.end <= self.span.1))
+    }
+
     /// Names every turn of the selected speaker after `profile` and returns the start and end
     /// frames of the longest turns to calibrate it with. `sampled` leaves out the sample turn
     /// when it is the profile's own enrollment sample.
@@ -299,7 +304,6 @@ impl Selection {
             .iter()
             .enumerate()
             .any(|(i, p)| i != profile && p.label() == name);
-        let cluster = is_cluster(&self.turn.speaker);
         let (mut known, mut named, mut unknown) = (vec![], vec![], vec![]);
         for t in turns {
             // Two profiles saved without ids share one when enrolled from the same sample.
@@ -307,8 +311,7 @@ impl Selection {
             let link = t
                 .profile
                 .filter(|link| ids.iter().filter(|id| *id == link).count() < 2);
-            let selected = t.name() == self.turn.name()
-                && (cluster || (self.span.0 <= t.start && t.end <= self.span.1));
+            let selected = self.includes(t);
             let own = link == Some(id);
             let by_name = link.is_none()
                 && t.name() == name
