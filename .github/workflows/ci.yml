@@ -29,7 +29,7 @@ jobs:
             # The first parent of the checked-out PR merge commit is its base.
             git diff --check HEAD^1 HEAD
             if git diff --quiet --no-renames HEAD^1 HEAD -- . \
-              ':(exclude)README.md' ':(exclude)README.ko.md' ':(exclude,glob)docs/**/*.md'; then
+              ':(exclude)README.md' ':(exclude,glob)docs/**/*.md'; then
               echo "docs-only=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
