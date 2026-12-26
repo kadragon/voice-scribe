@@ -487,6 +487,12 @@ impl Screen {
         }
     }
 
+    fn keep_edit_for(&mut self, id: Uuid) {
+        if self.edit.as_ref().is_some_and(|(entry, _)| entry.id != id) {
+            self.edit = None;
+        }
+    }
+
     fn save_edit(&mut self, entry: &mut Entry) {
         let (original, edited) = self.edit.take().unwrap();
         if original
@@ -782,6 +788,7 @@ impl App {
                 }
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    let mut clicked = None;
                     for e in self
                         .screen
                         .filter
@@ -797,8 +804,7 @@ impl App {
                             )
                             .clicked()
                         {
-                            self.selected = Some(e.id);
-                            self.screen.edit = None;
+                            clicked = Some(e.id);
                         }
                         muted(
                             ui,
@@ -817,6 +823,10 @@ impl App {
                             },
                         );
                         ui.separator();
+                    }
+                    if let Some(id) = clicked {
+                        self.selected = Some(id);
+                        self.screen.keep_edit_for(id);
                     }
                 });
             });
@@ -1913,6 +1923,19 @@ mod tests {
         screen.enrollment.consent = true;
         screen.edit = Some((entry.clone(), entry.clone()));
         (screen, entry)
+    }
+
+    #[test]
+    fn recording_selection_keeps_only_its_own_draft() {
+        let (mut screen, mut entry) = editing_with_enrollment();
+        screen.edit.as_mut().unwrap().1.turns[0].text = "Correction".into();
+        screen.keep_edit_for(entry.id);
+        screen.save_edit(&mut entry);
+        assert_eq!(entry.turns[0].text, "Correction");
+
+        let (mut screen, _) = editing_with_enrollment();
+        screen.keep_edit_for(Uuid::new_v4());
+        assert!(screen.edit.is_none());
     }
 
     #[test]
