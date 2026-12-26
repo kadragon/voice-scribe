@@ -1,5 +1,5 @@
 use crate::{
-    engine::{Model, RATE, Turn, live_chunk_ready, pcm_frames, pcm_to_wave},
+    engine::{Model, RATE, Turn, live_chunk_ready, matches_wave, pcm_frames, pcm_to_wave},
     notes::{DEFAULT, Receipt},
     speaker::{Profile, clean_label},
 };
@@ -24,7 +24,9 @@ pub struct Identity {
 }
 impl Identity {
     pub fn read(path: &Path) -> Result<Self> {
-        let m = path.symlink_metadata()?;
+        Self::from_metadata(path.symlink_metadata()?)
+    }
+    fn from_metadata(m: fs::Metadata) -> Result<Self> {
         ensure!(m.is_file(), "Not a regular audio file");
         Ok(Self {
             dev: m.dev(),
@@ -33,6 +35,29 @@ impl Identity {
             modified: m.modified()?,
             created: m.created()?,
         })
+    }
+    fn open(&self, path: &Path) -> Result<fs::File> {
+        let file = fs::File::open(path)?;
+        ensure!(
+            Self::from_metadata(file.metadata()?)? == *self,
+            "Recording was replaced"
+        );
+        Ok(file)
+    }
+    /// Recheck after moving so a replacement cannot be deleted by path.
+    fn remove(&self, path: &Path) -> Result<()> {
+        let dir = tempfile::tempdir_in(path.parent().unwrap())?;
+        let moved = dir.path().join("pending");
+        fs::rename(path, &moved)?;
+        let result = Self::read(&moved).and_then(|actual| {
+            ensure!(actual == *self, "Recording was replaced");
+            Ok(fs::remove_file(&moved)?)
+        });
+        // Restore without overwriting a concurrent replacement. Keep both on conflict.
+        if result.is_err() && fs::hard_link(&moved, path).is_err() {
+            let _preserved = dir.keep();
+        }
+        result
     }
 }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
@@ -259,6 +284,26 @@ impl Entry {
         Ok(())
     }
 
+    /// Best effort after the WAV identity is durable, including retries after a crash.
+    pub fn cleanup_journal(&self) {
+        if self.source != Input::Import && self.available() {
+            let _ = self.remove_matching_journal();
+        }
+    }
+
+    fn remove_matching_journal(&self) -> Result<()> {
+        let path = self.journal();
+        let id = Identity::read(&path)?;
+        let wav = self.original.as_ref().unwrap();
+        if self.frames.checked_mul(2) == Some(id.size as usize)
+            && matches_wave(id.open(&path)?, wav.open(&self.audio)?, self.frames)?
+            && self.available()
+        {
+            id.remove(&path)?;
+        }
+        Ok(())
+    }
+
     pub fn usage(&self) -> u64 {
         if self.source == Input::Import {
             return 0;
@@ -297,17 +342,8 @@ impl Entry {
         if !self.eligible(days, now) {
             return Ok(());
         }
-        let dir = tempfile::tempdir_in(self.audio.parent().unwrap())?;
-        let moved = dir.path().join("pending");
-        fs::rename(&self.audio, &moved)?;
-        if Identity::read(&moved).ok() != self.original {
-            let _preserved = dir.keep();
-            if !self.audio.try_exists()? {
-                fs::rename(moved, &self.audio)?;
-            }
-            anyhow::bail!("Recording was replaced");
-        }
-        fs::remove_file(moved)?;
+        self.cleanup_journal();
+        self.original.as_ref().unwrap().remove(&self.audio)?;
         self.expired = true;
         Ok(())
     }
