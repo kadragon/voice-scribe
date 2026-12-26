@@ -495,14 +495,13 @@ impl Screen {
 
     fn save_edit(&mut self, entry: &mut Entry) {
         let (original, edited) = self.edit.take().unwrap();
-        if original
-            .turns
-            .iter()
-            .zip(&edited.turns)
-            .any(|(old, new)| old.speaker != new.speaker)
-        {
-            self.enrollment.detach(entry.id);
-        }
+        self.enrollment.origin.take_if(|origin| {
+            origin.id == entry.id
+                && original.turns.iter().zip(&edited.turns).any(|(old, new)| {
+                    old.speaker != new.speaker
+                        && (origin.selection.includes(old) || origin.selection.includes(new))
+                })
+        });
         entry.apply_edit(&original, edited);
     }
 
@@ -1913,7 +1912,13 @@ mod tests {
 
     fn editing_with_enrollment() -> (Screen, Entry) {
         let mut screen = Screen::new(&Settings::new(Path::new("fixture")));
-        let entry = screen.sample.clone();
+        let mut entry = screen.sample.clone();
+        entry.turns.push(Turn {
+            start: RATE * 7,
+            end: RATE * 9,
+            speaker: "Speaker 2".into(),
+            ..entry.turns[0].clone()
+        });
         screen.enrollment.start(Some(Origin {
             id: entry.id,
             selection: Selection::paragraph(&paragraphs(&entry.turns)[0]),
@@ -1936,6 +1941,21 @@ mod tests {
         let (mut screen, _) = editing_with_enrollment();
         screen.keep_edit_for(Uuid::new_v4());
         assert!(screen.edit.is_none());
+    }
+
+    #[test]
+    fn unrelated_speaker_edit() {
+        let (mut screen, mut entry) = editing_with_enrollment();
+        screen.edit.as_mut().unwrap().1.turns[1].speaker = "Lee".into();
+        screen.save_edit(&mut entry);
+        assert_eq!(entry.turns[1].speaker, "Lee");
+        let (_, origin) = screen.enrollment.save().unwrap();
+        assert_eq!(origin.unwrap().selection.speaker(), "Speaker 1");
+
+        let (mut screen, mut entry) = editing_with_enrollment();
+        screen.edit.as_mut().unwrap().1.turns[1].speaker = "Speaker 1".into();
+        screen.save_edit(&mut entry);
+        assert!(screen.enrollment.save().unwrap().1.is_none());
     }
 
     #[test]
