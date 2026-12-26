@@ -16,7 +16,7 @@ The app targets Apple silicon on macOS 15 or later.
 ## Verification
 
 Run the relevant checks from the repository root on macOS. These commands match
-[macOS CI](.github/workflows/mac.yml). The Cargo wrapper sets the deployment target and remaps paths.
+[macOS CI](.github/workflows/ci.yml). The Cargo wrapper sets the deployment target and remaps paths.
 
 ```sh
 cargo fmt --check
