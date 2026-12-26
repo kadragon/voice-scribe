@@ -28,7 +28,7 @@ If `cmake` is not installed, prefix the Rust test command to use a temporary cop
 `uv run --no-project --with cmake bash scripts/cargo.sh test --locked`.
 
 For changes across the bridge, run both suites. For a packaged build, follow
-[Build from source](README.md#build-from-source).
+[Build from source](README.md#소스에서-빌드하기).
 
 ## Audio and notes
 
