@@ -86,11 +86,17 @@ impl Weights {
     }
     pub fn verify(&self, path: &Path) -> Result<()> {
         let mut hasher = Sha256::new();
-        std::io::copy(&mut File::open(path)?, &mut hasher)?;
-        ensure!(
-            format!("{:x}", hasher.finalize()) == self.sha256,
-            self.mismatch
-        );
+        let mut file = File::open(path)?;
+        let mut buffer = [0; 8192];
+        loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => hasher.update(&buffer[..read]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        ensure!(crate::hex(&hasher.finalize()) == self.sha256, self.mismatch);
         Ok(())
     }
     pub fn install(&self, root: &Path, progress: impl FnMut(u64)) -> Result<()> {

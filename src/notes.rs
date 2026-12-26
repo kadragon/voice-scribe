@@ -25,7 +25,7 @@ pub enum Choice {
     Cancel,
 }
 fn hash(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    crate::hex(&Sha256::digest(data))
 }
 pub fn external(path: &Path) -> Result<Option<String>> {
     if !path.try_exists()? {

@@ -532,7 +532,8 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    // Runs while the window is hidden too, so recording and the menu bar keep working.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -564,18 +565,20 @@ impl eframe::App for App {
         if let Err(e) = self.tick() {
             self.notice = e.to_string();
         }
-        let language = self.settings.ui_language.clone();
-        self.view(ctx);
-        if self.settings.ui_language != language {
-            i18n::set_language(&self.settings.ui_language);
-            self.sweep_result(localize_tray(&self.tray));
-            ctx.request_repaint();
-        }
         ctx.request_repaint_after(Duration::from_millis(if self.active.is_some() {
             100
         } else {
             500
         }));
+    }
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let language = self.settings.ui_language.clone();
+        self.view(ui);
+        if self.settings.ui_language != language {
+            i18n::set_language(&self.settings.ui_language);
+            self.sweep_result(localize_tray(&self.tray));
+            ui.ctx().request_repaint();
+        }
     }
 }
 

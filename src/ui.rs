@@ -78,7 +78,7 @@ use egui_phosphor::regular as icon;
 const GREEN: Color32 = Color32::from_rgb(0, 103, 207);
 const RED: Color32 = Color32::from_rgb(206, 48, 59);
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum SettingsTab {
     General,
     Storage,
@@ -532,17 +532,17 @@ impl App {
             self.sweep_result(result);
         }
     }
-    fn navigation(&mut self, ctx: &egui::Context) {
-        let fill = if ctx.style().visuals.dark_mode {
+    fn navigation(&mut self, ui: &mut Ui) {
+        let fill = if ui.visuals().dark_mode {
             Color32::from_rgb(28, 29, 32)
         } else {
             Color32::from_rgb(235, 238, 243)
         };
-        egui::SidePanel::left("navigation")
-            .default_width(212.)
-            .width_range(196.0..=300.0)
+        egui::Panel::left("navigation")
+            .default_size(212.)
+            .size_range(196.0..=300.0)
             .frame(egui::Frame::new().fill(fill).inner_margin(12))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 3.;
                 ui.horizontal(|ui| {
                     ui.add_space(4.);
@@ -595,14 +595,14 @@ impl App {
                 });
             });
     }
-    fn toolbar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("top")
+    fn toolbar(&mut self, ui: &mut Ui) {
+        egui::Panel::top("top")
             .frame(
                 egui::Frame::new()
-                    .fill(ctx.style().visuals.panel_fill)
+                    .fill(ui.visuals().panel_fill)
                     .inner_margin(egui::Margin::symmetric(18, 12)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui
                         .add(Button::new(RichText::new(icon::SIDEBAR).size(19.)).frame(false))
@@ -723,7 +723,7 @@ impl App {
                         }
                         ui.add(
                             TextEdit::singleline(&mut self.screen.mark)
-                                .id(egui::Id::new(("bookmark", self.entries[i].id)))
+                                .id(egui::Id::unique(("bookmark", self.entries[i].id)))
                                 .desired_width(130.)
                                 .hint_text(tr("Bookmark note", "책갈피 메모")),
                         );
@@ -763,16 +763,16 @@ impl App {
                 }
             });
     }
-    fn list(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("recordings")
-            .default_width(235.)
-            .width_range(184.0..=310.0)
+    fn list(&mut self, ui: &mut Ui) {
+        egui::Panel::left("recordings")
+            .default_size(235.)
+            .size_range(184.0..=310.0)
             .frame(
                 egui::Frame::new()
-                    .fill(ctx.style().visuals.panel_fill)
+                    .fill(ui.visuals().panel_fill)
                     .inner_margin(12),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let field = ui.add(
                     TextEdit::singleline(&mut self.screen.query)
                         .desired_width(f32::INFINITY)
@@ -830,7 +830,8 @@ impl App {
                 });
             });
     }
-    pub fn view(&mut self, ctx: &egui::Context) {
+    pub fn view(&mut self, ui: &mut Ui) {
+        let ctx = &ui.ctx().clone();
         let before = serde_json::to_vec(&self.settings).ok();
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
             self.screen.open_settings(SettingsTab::General);
@@ -851,19 +852,19 @@ impl App {
             self.screen.hide_sidebar = !self.screen.hide_sidebar;
         }
         if !self.screen.hide_sidebar {
-            self.navigation(ctx);
+            self.navigation(ui);
         }
-        self.toolbar(ctx);
+        self.toolbar(ui);
         if !self.screen.settings && (!self.entries.is_empty() || self.screen.focus_search) {
-            self.list(ctx);
+            self.list(ui);
         }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(ctx.style().visuals.panel_fill)
+                    .fill(ui.visuals().panel_fill)
                     .inner_margin(18),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt((self.screen.settings, self.screen.tab, self.selected))
                     .show(ui, |ui| {
@@ -898,7 +899,7 @@ impl App {
         if let Some((id, hash)) = self.screen.conflict.clone()
             && let Some(i) = self.index(Some(id))
         {
-            egui::Modal::new("conflict".into()).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("conflict")).show(ctx, |ui| {
                 ui.heading(if hash.is_some() {
                     tr(
                         "Note edited outside Voice Scribe",
@@ -1413,7 +1414,7 @@ impl App {
         for (i, name) in names.iter().enumerate() {
             ui.horizontal(|ui| {
                 let p = &mut self.settings.profiles[i];
-                let field = egui::Id::new(("profile name", i));
+                let field = egui::Id::unique(("profile name", i));
                 profile_name(ui, field, &mut self.screen.rename, &mut p.name);
                 muted(
                     ui,
@@ -2031,7 +2032,7 @@ mod tests {
     fn clearing_a_profile_name_never_stores_a_blank_one() {
         use egui::{Event, Key, Modifiers};
         let ctx = egui::Context::default();
-        let field = egui::Id::new("field");
+        let field = egui::Id::unique("field");
         let mut draft = None;
         let mut name = String::from("Lee");
         let mut frame = |events: Vec<Event>, name: &mut String| {
@@ -2039,10 +2040,12 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let mut output = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default()
-                    .show(ctx, |ui| profile_name(ui, field, &mut draft, name));
+                    .show(ui, |ui| profile_name(ui, field, &mut draft, name));
             });
+            // Nothing is painted here, and egui panics on texture updates dropped unhandled.
+            output.textures_delta.clear();
             draft.as_ref().map(|d| d.text.clone())
         };
         let key = |key| Event::Key {
