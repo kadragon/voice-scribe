@@ -2040,10 +2040,12 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 egui::CentralPanel::default()
                     .show(ui, |ui| profile_name(ui, field, &mut draft, name));
             });
+            // Nothing is painted here, and egui panics on texture updates dropped unhandled.
+            output.textures_delta.clear();
             draft.as_ref().map(|d| d.text.clone())
         };
         let key = |key| Event::Key {
