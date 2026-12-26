@@ -29,7 +29,7 @@ Voice Scribe를 응용 프로그램 폴더로 옮겨 실행합니다. macOS가 �
 메뉴는 한국어로 시작합니다. **설정 → 일반 → 메뉴 언어**에서 한국어와 English 중 하나를 선택하세요. 선택 즉시 메뉴 막대와 앱 화면이 바뀌고 재실행 후에도 유지됩니다. 전사 언어와 저장된 노트는 바뀌지 않습니다. 시스템 대화상자와 일부 진단 메시지는 원래 언어로 표시될 수 있습니다.
 
 1. 설정 → 일반(**⌘,**)에서 녹음과 Markdown을 저장할 로컬 폴더를 각각 선택하고 쓰기 권한을 확인합니다. 기본 위치는 `~/Library/Application Support/VoiceScribe/` 아래의 `Audio`와 `Notes`입니다. 위치 기능은 꺼 두세요.
-2. **Cohere Transcribe 2**를 내려받고 선택 상태를 확인하세요. 모델 설치가 끝날 때까지 인터넷 연결을 유지합니다. macOS에 Yuna 음성이 설치되어 있으면 다음 명령으로 합성 음성을 만들 수 있습니다.
+2. **Cohere Transcribe 2**를 내려받고 선택 상태를 확인하세요. 모델 설치가 끝날 때까지 인터넷 연결을 끊지 마세요. macOS에 Yuna 음성이 설치되어 있으면 다음 명령으로 합성 음성을 만들 수 있습니다.
 
    ```sh
    say -v Yuna -o example.aiff "오늘 회의 주제는 독서 모임입니다. 다음 주 화요일에 만납니다."
@@ -69,4 +69,4 @@ Voice Scribe를 응용 프로그램 폴더로 옮겨 실행합니다. macOS가 �
 
 [Apple의 디자인 지침](https://developer.apple.com/kr/design/human-interface-guidelines)에 따라 [사이드바](https://developer.apple.com/design/human-interface-guidelines/sidebars)에서 보관함 필터와 설정을 구분했습니다. **⌃⌘S**로 사이드바를 숨기거나 표시하세요. 어느 화면에서든 [도구 막대](https://developer.apple.com/design/human-interface-guidelines/toolbars)에서 녹음을 시작하거나 파일을 가져올 수 있습니다.
 
-Rust로 만든 화면에는 eframe, egui, AccessKit, tray-icon과 자체 제작한 컨트롤, macOS 시스템 글꼴을 사용합니다. Swift는 오디오 처리와 위치 조회, 업데이트를 담당합니다. 기본 모델인 [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)는 transcribe-cpp로, Whisper는 whisper.cpp로 실행합니다. 화자 인식에는 ONNX Runtime에서 실행하는 WeSpeaker를 사용합니다.
+Rust로 만든 화면에는 eframe, egui, AccessKit, tray-icon과 자체 제작한 컨트롤, macOS 시스템 글꼴을 사용합니다. 오디오 처리와 위치 조회, 업데이트는 Swift가 맡습니다. 기본 모델인 [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)는 transcribe-cpp로, Whisper는 whisper.cpp로 실행합니다. 화자 인식에는 ONNX Runtime에서 실행하는 WeSpeaker를 사용합니다.
