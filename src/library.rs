@@ -6,10 +6,11 @@ use crate::{
 use anyhow::{Result, ensure};
 use chrono::{DateTime, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufReader, Write},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -44,18 +45,21 @@ impl Identity {
         );
         Ok(file)
     }
+    // Bind a pending filename to the identity verified before the move.
+    fn journal_key(&self) -> Result<String> {
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+    }
+
     /// Recheck after moving so a replacement cannot be deleted by path.
-    fn remove(&self, path: &Path) -> Result<()> {
-        let dir = tempfile::tempdir_in(path.parent().unwrap())?;
-        let moved = dir.path().join("pending");
-        fs::rename(path, &moved)?;
-        let result = Self::read(&moved).and_then(|actual| {
+    fn remove_via(&self, path: &Path, moved: &Path) -> Result<()> {
+        fs::rename(path, moved)?;
+        let result = Self::read(moved).and_then(|actual| {
             ensure!(actual == *self, "Recording was replaced");
-            Ok(fs::remove_file(&moved)?)
+            Ok(fs::remove_file(moved)?)
         });
         // Restore without overwriting a concurrent replacement. Keep both on conflict.
-        if result.is_err() && fs::hard_link(&moved, path).is_err() {
-            let _preserved = dir.keep();
+        if result.is_err() && fs::hard_link(moved, path).is_ok() {
+            let _ = fs::remove_file(moved);
         }
         result
     }
@@ -286,20 +290,57 @@ impl Entry {
 
     /// Best effort after the WAV identity is durable, including retries after a crash.
     pub fn cleanup_journal(&self) {
-        if self.source != Input::Import && self.available() {
-            let _ = self.remove_matching_journal();
+        if self.source == Input::Import || !self.available() {
+            return;
+        }
+        let dir = self.audio.with_extension("pcm.pending");
+        let mut resuming = false;
+        if dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+            && let Ok(files) = fs::read_dir(&dir)
+        {
+            for file in files.flatten() {
+                let name = file.file_name();
+                if let Some((key, nonce)) = name.to_str().and_then(|s| s.split_once('.'))
+                    && key.len() == 64
+                    && key.bytes().all(|b| b.is_ascii_hexdigit())
+                    && Uuid::try_parse(nonce).is_ok()
+                {
+                    resuming = true;
+                    let _ = self.remove_matching_journal(&file.path(), &dir, Some(key));
+                }
+            }
+        }
+        // Once moved, anything newly occupying the original path is a replacement.
+        if !resuming {
+            let _ = self.remove_matching_journal(&self.journal(), &dir, None);
         }
     }
 
-    fn remove_matching_journal(&self) -> Result<()> {
-        let path = self.journal();
-        let id = Identity::read(&path)?;
+    fn remove_matching_journal(
+        &self,
+        path: &Path,
+        dir: &Path,
+        expected: Option<&str>,
+    ) -> Result<()> {
+        let id = Identity::read(path)?;
+        let key = id.journal_key()?;
         let wav = self.original.as_ref().unwrap();
-        if self.frames.checked_mul(2) == Some(id.size as usize)
-            && matches_wave(id.open(&path)?, wav.open(&self.audio)?, self.frames)?
+        if expected.is_none_or(|saved| saved == key)
+            && self.frames.checked_mul(2) == Some(id.size as usize)
+            && matches_wave(id.open(path)?, wav.open(&self.audio)?, self.frames)?
             && self.available()
         {
-            id.remove(&path)?;
+            if !dir.try_exists()? {
+                fs::DirBuilder::new().mode(0o700).create(dir)?;
+            }
+            ensure!(
+                dir.symlink_metadata()?.is_dir(),
+                "Invalid journal directory"
+            );
+            // Each retry moves to a fresh name so it can itself be interrupted.
+            let moved = dir.join(format!("{key}.{}", Uuid::new_v4()));
+            id.remove_via(path, &moved)?;
+            let _ = fs::remove_dir(dir);
         }
         Ok(())
     }
@@ -343,7 +384,14 @@ impl Entry {
             return Ok(());
         }
         self.cleanup_journal();
-        self.original.as_ref().unwrap().remove(&self.audio)?;
+        let dir = tempfile::tempdir_in(self.audio.parent().unwrap())?.keep();
+        let result = self
+            .original
+            .as_ref()
+            .unwrap()
+            .remove_via(&self.audio, &dir.join("pending"));
+        let _ = fs::remove_dir(dir);
+        result?;
         self.expired = true;
         Ok(())
     }

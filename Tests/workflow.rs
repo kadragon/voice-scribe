@@ -401,6 +401,89 @@ fn recovered_journal_cleanup() -> Result<()> {
     Ok(())
 }
 
+/// Simulate a crash after the verified journal is moved but before it is unlinked.
+fn interrupt_removal(e: &Entry) -> Result<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    let id = Identity::read(&e.journal())?;
+    let dir = e.audio.with_extension("pcm.pending");
+    fs::create_dir(&dir)?;
+    let key = Sha256::digest(serde_json::to_vec(&id)?);
+    let pending = dir.join(format!("{key:x}.{}", uuid::Uuid::new_v4()));
+    fs::rename(e.journal(), &pending)?;
+    Ok(pending)
+}
+
+#[test]
+fn interrupted_journal_removal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, mut e) = fixture(root)?;
+    let pcm = 700i16.to_le_bytes().repeat(e.frames);
+    fs::write(e.journal(), &pcm)?;
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let pending = interrupt_removal(&e)?;
+    let unrelated = pending.with_file_name("other");
+    fs::write(&unrelated, &pcm)?;
+    // A new file at the old path can even have identical audio.
+    fs::write(e.journal(), &pcm)?;
+    let replacement = Identity::read(&e.journal())?;
+
+    let mut e = load(root)?.1.remove(0);
+    e.expire(7, NOW + 7 * 86_400)?;
+    assert!(e.expired);
+    assert!(!pending.try_exists()?);
+    assert_eq!(fs::read(unrelated)?, pcm);
+    assert_eq!(Identity::read(&e.journal())?, replacement);
+    Ok(())
+}
+
+#[test]
+fn cleanup_ignores_redirected_pending_directory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (_, e) = fixture(root)?;
+    let pcm = 700i16.to_le_bytes().repeat(e.frames);
+    fs::write(e.journal(), &pcm)?;
+    let pending = interrupt_removal(&e)?;
+    let folder = pending.parent().unwrap();
+    let other = root.join("other");
+    fs::rename(folder, &other)?;
+    std::os::unix::fs::symlink(&other, folder)?;
+    e.cleanup_journal();
+    assert_eq!(fs::read(&pending)?, pcm);
+
+    fs::remove_file(folder)?;
+    fs::rename(other, folder)?;
+    e.cleanup_journal();
+    assert!(!folder.try_exists()?);
+    assert!(e.available());
+    Ok(())
+}
+
+#[test]
+fn pending_journal_requires_identity_and_matching_audio() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (_, mut e) = fixture(root)?;
+    let pcm = 700i16.to_le_bytes().repeat(e.frames);
+    fs::write(e.journal(), &pcm)?;
+    let pending = interrupt_removal(&e)?;
+
+    // Even with a current WAV identity, the samples must still match.
+    wave(&e.audio, std::iter::repeat_n(701, e.frames))?;
+    e.original = Some(Identity::read(&e.audio)?);
+    e.cleanup_journal();
+    assert_eq!(fs::read(&pending)?, pcm);
+
+    wave(&e.audio, std::iter::repeat_n(700, e.frames))?;
+    e.original = Some(Identity::read(&e.audio)?);
+    fs::rename(&pending, root.join("saved"))?;
+    fs::write(&pending, &pcm)?;
+    e.cleanup_journal();
+    assert_eq!(fs::read(&pending)?, pcm);
+    Ok(())
+}
+
 #[test]
 fn retention_keeps_unverified_journals() -> Result<()> {
     let dir = tempfile::tempdir()?;
