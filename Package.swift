@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS("15.0")],
     products: [.library(name: "VoiceScribe", type: .dynamic, targets: ["VoiceScribe"])],
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1")
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.11.1")
     ],
     targets: [
         .target(name: "ScribeCore"),
