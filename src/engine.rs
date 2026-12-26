@@ -298,18 +298,42 @@ pub fn wave(path: &Path, samples: impl Iterator<Item = i16>) -> Result<()> {
     try_wave(path, samples.map(Ok))
 }
 fn try_wave(path: &Path, samples: impl Iterator<Item = std::io::Result<i16>>) -> Result<()> {
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: RATE as u32,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut writer = hound::WavWriter::create(path, spec)?;
+    let mut writer = hound::WavWriter::create(path, recording_spec())?;
     for sample in samples {
         writer.write_sample(sample?)?;
     }
     writer.finalize()?;
     Ok(())
+}
+fn recording_spec() -> hound::WavSpec {
+    hound::WavSpec {
+        channels: 1,
+        sample_rate: RATE as u32,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    }
+}
+
+/// Compare only the declared audio, requiring complete samples and EOF on both files.
+pub(crate) fn matches_wave(mut pcm: File, wav: File, frames: usize) -> Result<bool> {
+    let reader = hound::WavReader::new(BufReader::new(wav))?;
+    if frames == 0 || reader.spec() != recording_spec() || reader.len() as usize != frames {
+        return Ok(false);
+    }
+    let mut audio = reader.into_inner();
+    let mut remaining = frames * 2;
+    let mut raw = [0; 16384];
+    let mut data = [0; 16384];
+    while remaining > 0 {
+        let n = remaining.min(raw.len());
+        pcm.read_exact(&mut raw[..n])?;
+        audio.read_exact(&mut data[..n])?;
+        if raw[..n] != data[..n] {
+            return Ok(false);
+        }
+        remaining -= n;
+    }
+    Ok(pcm.read(&mut [0])? == 0 && audio.read(&mut [0])? == 0)
 }
 /// Complete samples in a raw PCM file. A torn trailing byte does not count.
 pub fn pcm_frames(path: &Path) -> std::io::Result<usize> {

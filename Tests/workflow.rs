@@ -68,6 +68,25 @@ fn ten_notes_and_interrupted_receipts() -> Result<()> {
     Ok(())
 }
 #[test]
+fn retention_removes_verified_journal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, mut e) = fixture(root)?;
+    let pcm = 700i16.to_le_bytes().repeat(e.frames);
+    fs::write(e.journal(), &pcm)?;
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let mut e = load(root)?.1.remove(0);
+    let at = NOW + 7 * 86_400;
+    e.expire(7, at - 1)?;
+    assert_eq!(fs::read(e.journal())?, pcm);
+    e.expire(7, at)?;
+    assert!(!e.journal().try_exists()?);
+    assert!(!e.audio.try_exists()?);
+    assert!(e.receipt.unwrap().path.is_file());
+    Ok(())
+}
+
+#[test]
 fn protected_retention_and_replacements() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -349,6 +368,92 @@ fn recording_end_uses_complete_journal_frames() -> Result<()> {
         } else {
             assert!(!e.journal().try_exists()?);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn recovered_journal_cleanup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, _) = load(root)?;
+    let mut e = Entry::new(&s);
+    let pcm: Vec<_> = (-9000i16..9000).flat_map(i16::to_le_bytes).collect();
+    fs::write(e.journal(), &pcm)?;
+    e.finalize_audio()?;
+    e.phase = Phase::Processing;
+    e.save(root)?;
+
+    // Crash between saving the WAV identity and removing the journal.
+    let e = load(root)?.1.remove(0);
+    let wav = fs::read(&e.audio)?;
+    Entry::import(&s, e.audio.clone())?.cleanup_journal();
+    assert_eq!(fs::read(e.journal())?, pcm);
+    e.cleanup_journal();
+    assert!(!e.journal().try_exists()?);
+    assert_eq!(fs::read(&e.audio)?, wav);
+
+    fs::write(e.journal(), &pcm)?;
+    fs::rename(&e.audio, root.join("original.wav"))?;
+    fs::write(&e.audio, wav)?;
+    e.cleanup_journal();
+    assert_eq!(fs::read(e.journal())?, pcm);
+    Ok(())
+}
+
+#[test]
+fn retention_keeps_unverified_journals() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let pcm = 700i16.to_le_bytes().repeat(3 * RATE);
+    let mut mismatch = pcm.clone();
+    *mismatch.last_mut().unwrap() ^= 1;
+    let mut torn = pcm.clone();
+    torn.push(1);
+    for raw in [mismatch, pcm[..pcm.len() - 2].to_vec(), torn] {
+        let (s, mut e) = fixture(root)?;
+        fs::write(e.journal(), &raw)?;
+        publish(root, &mut e, &s, Choice::Auto, NOW)?;
+        e.expire(7, NOW + 7 * 86_400)?;
+        assert_eq!(fs::read(e.journal())?, raw);
+        assert!(e.expired);
+    }
+    Ok(())
+}
+
+#[test]
+fn cleanup_keeps_journal_when_wave_is_incomplete_or_invalid() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (_, mut e) = fixture(dir.path())?;
+    let pcm = 700i16.to_le_bytes().repeat(e.frames);
+    fs::write(e.journal(), &pcm)?;
+    let mut wav = fs::read(&e.audio)?;
+    wav.truncate(wav.len() - 2);
+    for bytes in [wav, b"not a WAV".to_vec()] {
+        fs::write(&e.audio, bytes)?;
+        // Reach payload verification even when the saved identity matches.
+        e.original = Some(Identity::read(&e.audio)?);
+        e.cleanup_journal();
+        assert_eq!(fs::read(e.journal())?, pcm);
+    }
+    Ok(())
+}
+
+#[test]
+fn cleanup_keeps_unreadable_journal_and_wave_source() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let (_, e) = fixture(dir.path())?;
+    let pcm = 700i16.to_le_bytes().repeat(e.frames);
+    fs::write(e.journal(), &pcm)?;
+    for path in [e.journal(), e.audio.clone()] {
+        let permissions = path.metadata()?.permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0))?;
+        assert!(fs::File::open(&path).is_err());
+        e.cleanup_journal();
+        fs::set_permissions(&path, permissions)?;
+        assert_eq!(fs::read(e.journal())?, pcm);
+        assert!(e.available());
     }
     Ok(())
 }

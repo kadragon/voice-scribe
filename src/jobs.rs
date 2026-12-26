@@ -91,9 +91,9 @@ impl Worker {
                 e.phase = Phase::Processing;
                 e.save(&self.root)?;
                 self.tx.send(Event::Source(Box::new(e.clone())))?;
-                fs::remove_file(e.journal())?;
             }
             ensure!(e.available(), "Source removed or replaced");
+            e.cleanup_journal();
             let date = self.platform.decode(&e.audio, &pcm)?;
             if e.source == Input::Import
                 && date > 0.
