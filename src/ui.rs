@@ -788,6 +788,7 @@ impl App {
                 }
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    let mut clicked = None;
                     for e in self
                         .screen
                         .filter
@@ -803,8 +804,7 @@ impl App {
                             )
                             .clicked()
                         {
-                            self.selected = Some(e.id);
-                            self.screen.keep_edit_for(e.id);
+                            clicked = Some(e.id);
                         }
                         muted(
                             ui,
@@ -823,6 +823,10 @@ impl App {
                             },
                         );
                         ui.separator();
+                    }
+                    if let Some(id) = clicked {
+                        self.selected = Some(id);
+                        self.screen.keep_edit_for(id);
                     }
                 });
             });
