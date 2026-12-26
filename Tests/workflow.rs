@@ -407,8 +407,8 @@ fn interrupt_removal(e: &Entry) -> Result<std::path::PathBuf> {
     let id = Identity::read(&e.journal())?;
     let dir = e.audio.with_extension("pcm.pending");
     fs::create_dir(&dir)?;
-    let key = Sha256::digest(serde_json::to_vec(&id)?);
-    let pending = dir.join(format!("{key:x}.{}", uuid::Uuid::new_v4()));
+    let key = voice_scribe::hex(&Sha256::digest(serde_json::to_vec(&id)?));
+    let pending = dir.join(format!("{key}.{}", uuid::Uuid::new_v4()));
     fs::rename(e.journal(), &pending)?;
     Ok(pending)
 }

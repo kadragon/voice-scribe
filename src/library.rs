@@ -47,7 +47,7 @@ impl Identity {
     }
     // Bind a pending filename to the identity verified before the move.
     fn journal_key(&self) -> Result<String> {
-        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+        Ok(crate::hex(&Sha256::digest(serde_json::to_vec(self)?)))
     }
 
     /// Recheck after moving so a replacement cannot be deleted by path.
