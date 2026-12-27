@@ -1,7 +1,12 @@
 #!/bin/bash
 set -euo pipefail
-swift build -c release --product VoiceScribe
-bash scripts/cargo.sh build --release --locked
+# Build into .build and target concurrently, then join both before staging.
+swift build -c release --product VoiceScribe &
+swift_pid=$!
+rust_status=0
+bash scripts/cargo.sh build --release --locked || rust_status=$?
+wait "$swift_pid"
+if (( rust_status != 0 )); then exit "$rust_status"; fi
 python3 scripts/notices.py
 bin=$(swift build -c release --show-bin-path)
 sparkle=.build/artifacts/sparkle/Sparkle
