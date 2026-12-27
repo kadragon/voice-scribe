@@ -510,9 +510,22 @@ fn cleanup_keeps_journal_when_wave_is_incomplete_or_invalid() -> Result<()> {
     let (_, mut e) = fixture(dir.path())?;
     let pcm = 700i16.to_le_bytes().repeat(e.frames);
     fs::write(e.journal(), &pcm)?;
-    let mut wav = fs::read(&e.audio)?;
-    wav.truncate(wav.len() - 2);
-    for bytes in [wav, b"not a WAV".to_vec()] {
+    let wav = fs::read(&e.audio)?;
+    let mut truncated = wav.clone();
+    truncated.truncate(wav.len() - 2);
+    let mut trailing = wav;
+    trailing.extend_from_slice(&[1, 2]);
+
+    // Identical samples at a different rate are not the recorded audio.
+    let mut spec = hound::WavReader::open(&e.audio)?.spec();
+    spec.sample_rate /= 2;
+    let mut writer = hound::WavWriter::create(&e.audio, spec)?;
+    for _ in 0..e.frames {
+        writer.write_sample(700i16)?;
+    }
+    writer.finalize()?;
+    let wrong_rate = fs::read(&e.audio)?;
+    for bytes in [truncated, trailing, wrong_rate, b"not a WAV".to_vec()] {
         fs::write(&e.audio, bytes)?;
         // Reach payload verification even when the saved identity matches.
         e.original = Some(Identity::read(&e.audio)?);
@@ -565,12 +578,42 @@ fn finalized_journal_survives_restart() -> Result<()> {
     assert_eq!(e.frames, RATE);
     assert!(e.available());
 
-    fs::write(&e.audio, b"other")?;
-    let error = e.finalize_audio().unwrap_err().to_string();
-    assert_eq!(error, "Recording path changed");
-    assert_eq!(fs::read(&e.audio)?, b"other");
-    assert_eq!(fs::read(e.journal())?, journal);
+    wave(&e.audio, std::iter::repeat_n(900, RATE))?;
+    for other in [fs::read(&e.audio)?, b"other".to_vec()] {
+        fs::write(&e.audio, &other)?;
+        let error = e.finalize_audio().unwrap_err().to_string();
+        assert_eq!(error, "Recording path changed");
+        assert_eq!(fs::read(&e.audio)?, other);
+        assert_eq!(fs::read(e.journal())?, journal);
+    }
     assert_eq!(fs::read_dir(&s.recording)?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn merged_words_keep_recording_times_after_leading_silence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pcm = dir.path().join("audio");
+    let mut bytes = vec![0; RATE * 2];
+    bytes.extend(700i16.to_le_bytes().repeat(RATE));
+    fs::write(&pcm, bytes)?;
+    let (_, turns) = chunk(&pcm, 0, true, |audio| {
+        let onset = audio.iter().position(|&s| s != 0).unwrap();
+        Ok(["First", "last"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, word)| Turn {
+                start: onset + i * RATE / 2,
+                end: onset + (i + 1) * RATE / 2,
+                text: word.into(),
+                ..Turn::default()
+            })
+            .collect())
+    })?
+    .unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].text, "First last");
+    assert_eq!((turns[0].start, turns[0].end), (RATE, 2 * RATE));
     Ok(())
 }
 
@@ -771,6 +814,15 @@ fn a_profile_stored_without_a_name_loads_unchanged_and_names_no_turn() -> Result
 }
 
 #[test]
+fn calibration_rejects_a_similar_voice_known_to_be_someone_else() -> Result<()> {
+    let mut profile = Profile::enroll("A", vec![1., 0.], true)?;
+    let other = vec![0.6, 0.8];
+    profile.calibrate(&[vec![0.9, 0.2]], std::slice::from_ref(&other))?;
+    assert_eq!(Profile::identify(&other, &[profile]), None);
+    Ok(())
+}
+
+#[test]
 fn uncertain_voices_and_corrected_history() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -931,6 +983,28 @@ fn renaming_all_turns_leaves_another_profile_with_the_same_name_alone() -> Resul
         renamed([link, None, link, None], 1),
         [(); 4].map(|_| b.clone())
     );
+    Ok(())
+}
+
+#[test]
+fn clearing_tags_and_place_removes_them_from_the_library_and_note() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (s, mut e) = fixture(root)?;
+    e.tags = "Planning".into();
+    e.place = "Room B".into();
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let path = e.receipt.as_ref().unwrap().path.clone();
+    let original = e.clone();
+    let mut edited = original.clone();
+    edited.tags.clear();
+    edited.place.clear();
+    e.apply_edit(&original, edited);
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let saved = load(root)?.1.remove(0);
+    assert!(saved.tags.is_empty() && saved.place.is_empty());
+    let note = fs::read_to_string(path)?;
+    assert!(!note.contains("Planning") && !note.contains("Room B"));
     Ok(())
 }
 
@@ -1104,6 +1178,33 @@ fn moved_vault_offers_copy_in_new_destination() -> Result<()> {
         external(&moved.join(old.path.file_name().unwrap()))?,
         Some(old.hash)
     );
+    Ok(())
+}
+
+#[test]
+fn interrupted_first_export_uses_the_current_template_once() -> Result<()> {
+    for landed in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (mut s, mut e) = fixture(root)?;
+        s.template = "Earlier template\n{{transcript}}".into();
+        publish(root, &mut e, &s, Choice::Auto, NOW)?;
+        // Restart just before or just after the first note reaches disk.
+        e.publishing = e.receipt.take();
+        e.completed = None;
+        e.phase = Phase::Exporting;
+        if !landed {
+            fs::remove_file(&e.publishing.as_ref().unwrap().path)?;
+        }
+        e.save(root)?;
+        let (current, mut entries) = load(root)?;
+        let e = &mut entries[0];
+        publish(root, e, &current, Choice::Auto, NOW)?;
+        assert_eq!(e.phase, Phase::Complete);
+        let note = fs::read_to_string(&e.receipt.as_ref().unwrap().path)?;
+        assert!(note.contains("## Transcript") && note.contains("First"));
+        assert_eq!(fs::read_dir(s.export)?.count(), 1);
+    }
     Ok(())
 }
 
