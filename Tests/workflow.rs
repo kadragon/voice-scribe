@@ -1044,6 +1044,29 @@ fn custom_template_matches_saved_note() -> Result<()> {
 }
 
 #[test]
+fn refreshed_note_links_only_to_the_original_import() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (mut s, source) = fixture(root)?;
+    s.link = true;
+    let mut e = Entry::import(&s, source.audio)?;
+    e.turns = source.turns;
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let note = e.receipt.as_ref().unwrap().path.clone();
+    let url = url::Url::from_file_path(&e.audio).unwrap();
+    assert!(fs::read_to_string(&note)?.contains(url.as_str()));
+
+    fs::rename(&e.audio, root.join("moved.wav"))?;
+    wave(&e.audio, std::iter::repeat_n(900, source.frames))?;
+    e.turns[0].text = "Corrected".into();
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let text = fs::read_to_string(note)?;
+    assert!(text.contains("Corrected"));
+    assert!(!text.contains("file://"));
+    Ok(())
+}
+
+#[test]
 fn undated_import_keeps_recording_time_blank() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

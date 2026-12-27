@@ -167,7 +167,7 @@ pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i6
         e.phase = Phase::Exporting;
         e.save(root)?;
     }
-    let note = render(e, &s.template, s.link)?;
+    let note = render(e, &s.template, s.link && e.available())?;
     let digest = hash(note.as_bytes());
     if let Some(p) = &e.publishing {
         // Older entries recorded only the destination of an interrupted copy.
