@@ -153,6 +153,8 @@ pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i6
         return Ok(());
     }
     if matches!(choice, Choice::Copy) {
+        // An explicit new destination supersedes any interrupted write.
+        e.publishing = None;
         e.copy_pending = true;
         e.phase = Phase::Exporting;
         e.save(root)?;
@@ -238,4 +240,40 @@ pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i6
         }
     }
     finish(root, e, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{engine::Turn, library::load};
+
+    fn failed_refresh(root: &Path) -> Result<(Settings, Entry, PathBuf)> {
+        let (s, _) = load(root)?;
+        let mut e = Entry::new(&s);
+        e.turns.push(Turn {
+            text: "First revision".into(),
+            ..Default::default()
+        });
+        publish(root, &mut e, &s, Choice::Auto, 1)?;
+        let path = e.receipt.as_ref().unwrap().path.clone();
+        fs::rename(&path, root.join("moved.md"))?;
+        fs::create_dir(&path)?;
+        assert!(publish(root, &mut e, &s, Choice::Auto, 2).is_err());
+        e.phase = Phase::Failed;
+        e.save(root)?;
+        Ok((s, load(root)?.1.remove(0), path))
+    }
+
+    #[test]
+    fn save_as_new_after_failed_refresh_skips_the_old_destination() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (s, mut e, path) = failed_refresh(root)?;
+        let original = fs::read(root.join("moved.md"))?;
+        publish(root, &mut e, &s, Choice::Copy, 3)?;
+        assert!(path.is_dir());
+        assert_eq!(fs::read(e.receipt.unwrap().path)?, original);
+        assert_eq!(fs::read(root.join("moved.md"))?, original);
+        Ok(())
+    }
 }
