@@ -1,6 +1,5 @@
 use crate::platform::Platform;
 use anyhow::{Result, ensure};
-use chrono::{Local, TimeZone};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -96,10 +95,9 @@ impl Worker {
             e.cleanup_journal();
             let date = self.platform.decode(&e.audio, &pcm)?;
             if e.source == Input::Import
-                && date > 0.
-                && let Some(d) = Local.timestamp_opt(date as i64, 0).single()
+                && let Some(d) = date
             {
-                e.start = d.fixed_offset();
+                e.start = d;
                 e.known_date = true;
             }
             e.frames = pcm_frames(&pcm)?;
@@ -228,7 +226,7 @@ mod tests {
             0
         }
         unsafe extern "C" fn decode(_: *const c_char, _: *const c_char) -> f64 {
-            -1.
+            f64::INFINITY
         }
         let tmp = tempfile::tempdir()?;
         let root = tmp.path();

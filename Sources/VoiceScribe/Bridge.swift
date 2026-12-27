@@ -124,20 +124,21 @@ import Sparkle
 }
 
 // Called only on a Rust worker. Never block the main or audio queue.
-@_cdecl("vs_decode")
+// All finite Unix timestamps are valid. NaN means no metadata and infinity means failure.
+@_cdecl("vs_decode_timestamp")
 public func decode(_ source: UnsafePointer<CChar>, _ target: UnsafePointer<CChar>) -> Double {
   let url = URL(fileURLWithPath: String(cString: source))
   let pcm = URL(fileURLWithPath: String(cString: target))
   let finished = DispatchSemaphore(value: 0)
-  var result = -1.0
+  var result = Double.infinity
   Task.detached {
     defer { finished.signal() }
     do {
       try await Audio.decode(url, into: pcm)
       let metadata = try? await AVURLAsset(url: url).load(.creationDate)
       let date = try? await metadata?.load(.dateValue)
-      result = date?.timeIntervalSince1970 ?? 0
-    } catch { result = -1 }
+      result = date?.timeIntervalSince1970 ?? .nan
+    } catch { result = .infinity }
   }
   finished.wait()
   return result
