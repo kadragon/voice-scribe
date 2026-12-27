@@ -38,7 +38,7 @@ fn fixture(root: &Path) -> Result<(Settings, Entry)> {
 fn ten_notes_and_interrupted_receipts() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
-    for _ in 0..10 {
+    for n in 1..=10 {
         let (s, mut e) = fixture(root)?;
         publish(root, &mut e, &s, Choice::Auto, NOW)?;
         let path = e.receipt.as_ref().unwrap().path.clone();
@@ -53,14 +53,17 @@ fn ten_notes_and_interrupted_receipts() -> Result<()> {
         assert!(
             text.contains("[00:00:01] Note") && text.contains("First") && text.contains("Last")
         );
+
+        // Retry the original filename and one- and two-digit collision suffixes.
+        if !matches!(n, 1 | 2 | 10) {
+            continue;
+        }
         e.publishing = e.receipt.take();
         e.phase = Phase::Exporting;
         e.save(root)?;
-        let mut e = load(root)?
-            .1
-            .into_iter()
-            .find(|item| item.id == e.id)
-            .unwrap();
+        let (_, entries) = load(root)?;
+        assert_eq!(entries.len(), n);
+        let mut e = entries.into_iter().find(|item| item.id == e.id).unwrap();
         publish(root, &mut e, &s, Choice::Auto, NOW)?;
         assert_eq!(e.receipt.unwrap().path, path);
     }
