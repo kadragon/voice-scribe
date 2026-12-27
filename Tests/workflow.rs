@@ -66,6 +66,15 @@ fn ten_notes_and_interrupted_receipts() -> Result<()> {
         let mut e = entries.into_iter().find(|item| item.id == e.id).unwrap();
         publish(root, &mut e, &s, Choice::Auto, NOW)?;
         assert_eq!(e.receipt.unwrap().path, path);
+
+        // A recovered note should still accept edits after another restart.
+        if n == 1 {
+            let mut recovered = load(root)?.1.remove(0);
+            assert_eq!(recovered.phase, Phase::Complete);
+            recovered.turns[0].text = "Revised".into();
+            publish(root, &mut recovered, &s, Choice::Auto, NOW)?;
+            assert!(fs::read_to_string(&path)?.contains("Revised"));
+        }
     }
     assert_eq!(fs::read_dir(root.join("Notes"))?.count(), 10);
     Ok(())
