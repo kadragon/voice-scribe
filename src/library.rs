@@ -94,7 +94,8 @@ pub struct Place {
 impl Place {
     pub fn nearby(&self, lat: f64, lon: f64) -> bool {
         let dy = (self.lat - lat).to_radians();
-        let dx = (self.lon - lon).to_radians() * lat.to_radians().cos();
+        let delta = (self.lon - lon).abs();
+        let dx = delta.min(360. - delta).to_radians() * lat.to_radians().cos();
         dx.hypot(dy) * 6371000. < 100.
     }
 }

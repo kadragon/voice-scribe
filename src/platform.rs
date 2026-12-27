@@ -332,6 +332,23 @@ mod tests {
     }
 
     #[test]
+    fn nearby_aliases_across_the_antimeridian_are_ambiguous() {
+        let fix = Location {
+            lat: Some(0.),
+            lon: Some(179.9998),
+            accuracy: Some(10.),
+            locality: Some("Locality".into()),
+        };
+        let rooms = [("Room A", 179.9997), ("Room B", -179.9999)].map(|(name, lon)| Place {
+            name: name.into(),
+            lat: 0.,
+            lon,
+        });
+        assert_eq!(fix.suggestion(&rooms), fix.locality);
+        assert_eq!(fix.suggestion(&rooms[1..]), Some(rooms[1].name.clone()));
+    }
+
+    #[test]
     fn location_requires_one_unambiguous_alias() {
         let a = Place {
             name: "Room 1".into(),
