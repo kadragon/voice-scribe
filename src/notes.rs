@@ -167,7 +167,9 @@ pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i6
         e.phase = Phase::Exporting;
         e.save(root)?;
     }
-    let note = render(e, &s.template, s.link)?;
+    // Keep links to offline volumes. A file at the path must still match the recording.
+    let link = s.link && (e.available() || e.audio.symlink_metadata().is_err());
+    let note = render(e, &s.template, link)?;
     let digest = hash(note.as_bytes());
     if let Some(p) = &e.publishing {
         // Older entries recorded only the destination of an interrupted copy.
