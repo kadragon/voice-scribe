@@ -159,21 +159,26 @@ pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i6
         e.phase = Phase::Exporting;
         e.save(root)?;
     }
+    let note = render(e, &s.template, s.link)?;
+    let digest = hash(note.as_bytes());
     if let Some(p) = &e.publishing {
         // Older entries recorded only the destination of an interrupted copy.
         if e.receipt.as_ref().is_some_and(|r| r.path != p.path) {
             e.copy_pending = true;
         }
         if external(&p.path)?.as_ref() == Some(&p.hash) {
-            return finish(root, e, now);
-        }
-        if e.receipt.is_none() && p.path.try_exists()? {
+            if digest == p.hash {
+                return finish(root, e, now);
+            }
+            // The interrupted write landed, but the transcript has since changed.
+            // Refresh that same destination with the usual external edit check.
+            e.receipt = Some(p.clone());
+            e.copy_pending = false;
+        } else if e.receipt.is_none() && p.path.try_exists()? {
             e.receipt = Some(p.clone());
         }
         e.publishing = None;
     }
-    let note = render(e, &s.template, s.link)?;
-    let digest = hash(note.as_bytes());
     let old = e.receipt.clone().filter(|_| !e.copy_pending);
     if let Some(receipt) = &old
         && !receipt.path.try_exists()?
@@ -274,6 +279,21 @@ mod tests {
         assert!(path.is_dir());
         assert_eq!(fs::read(e.receipt.unwrap().path)?, original);
         assert_eq!(fs::read(root.join("moved.md"))?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn edits_after_a_failed_refresh_reach_the_note() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (s, mut e, path) = failed_refresh(root)?;
+        fs::remove_dir(&path)?;
+        fs::rename(root.join("moved.md"), &path)?;
+        e.turns[0].text = "Latest revision".into();
+        publish(root, &mut e, &s, Choice::Auto, 3)?;
+        assert_eq!(e.phase, Phase::Complete);
+        assert!(fs::read_to_string(path)?.contains("Latest revision"));
+        assert_eq!(fs::read_dir(s.export)?.count(), 1);
         Ok(())
     }
 }
