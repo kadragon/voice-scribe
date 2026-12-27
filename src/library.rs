@@ -1,5 +1,7 @@
 use crate::{
-    engine::{Model, RATE, Turn, live_chunk_ready, matches_wave, pcm_frames, pcm_to_wave},
+    engine::{
+        Model, RATE, Turn, live_chunk_ready, matches_wave, paragraphs, pcm_frames, pcm_to_wave,
+    },
     notes::{DEFAULT, Receipt},
     speaker::{Profile, clean_label},
 };
@@ -92,7 +94,8 @@ pub struct Place {
 impl Place {
     pub fn nearby(&self, lat: f64, lon: f64) -> bool {
         let dy = (self.lat - lat).to_radians();
-        let dx = (self.lon - lon).to_radians() * lat.to_radians().cos();
+        let delta = (self.lon - lon).abs();
+        let dx = delta.min(360. - delta).to_radians() * lat.to_radians().cos();
         dx.hypot(dy) * 6371000. < 100.
     }
 }
@@ -247,6 +250,10 @@ impl Entry {
                 .turns
                 .iter()
                 .any(|t| t.text.to_lowercase().contains(&q) || t.name().to_lowercase().contains(&q))
+            || (q.contains(' ')
+                && paragraphs(&self.turns)
+                    .iter()
+                    .any(|p| p.turns().len() > 1 && p.text().to_lowercase().contains(&q)))
     }
     pub fn available(&self) -> bool {
         !self.expired
@@ -562,4 +569,32 @@ pub fn load(root: &Path) -> Result<(Settings, Vec<Entry>)> {
 pub fn clock(frames: usize) -> String {
     let s = frames / RATE;
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_finds_phrases_across_turns_in_one_paragraph() {
+        let mut entry = Entry::new(&Settings::new(Path::new("fixture")));
+        entry.turns = vec![
+            Turn {
+                end: RATE,
+                text: "The first".into(),
+                speaker: "A".into(),
+                ..Default::default()
+            },
+            Turn {
+                start: RATE,
+                end: RATE * 2,
+                text: "meeting begins".into(),
+                speaker: "A".into(),
+                ..Default::default()
+            },
+        ];
+        assert!(entry.matches("FIRST meeting"));
+        entry.turns[1].speaker = "B".into();
+        assert!(!entry.matches("first meeting"));
+    }
 }

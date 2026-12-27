@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use serde::Deserialize;
 use std::{
     ffi::{CString, c_char},
@@ -113,7 +114,7 @@ impl Platform {
             Ok(Self {
                 action: *lib.get(b"vs_action")?,
                 poll: *lib.get(b"vs_status")?,
-                decode: *lib.get(b"vs_decode")?,
+                decode: *lib.get(b"vs_decode_timestamp")?,
                 _library: lib,
             })
         }
@@ -162,12 +163,18 @@ impl Platform {
         let n = unsafe { (self.poll)(buf.as_mut_ptr(), buf.len()) };
         Ok(serde_json::from_slice(&buf[..n])?)
     }
-    pub fn decode(&self, path: &Path, to: &Path) -> Result<f64> {
+    pub fn decode(&self, path: &Path, to: &Path) -> Result<Option<DateTime<FixedOffset>>> {
         let path = CString::new(path.as_os_str().as_encoded_bytes())?;
         let to = CString::new(to.as_os_str().as_encoded_bytes())?;
         let date = unsafe { (self.decode)(path.as_ptr(), to.as_ptr()) };
-        ensure!(date >= 0., "Audio unavailable or unsupported");
-        Ok(date)
+        ensure!(!date.is_infinite(), "Audio unavailable or unsupported");
+        if date.is_nan() {
+            return Ok(None);
+        }
+        Ok(Local
+            .timestamp_opt(date.floor() as i64, 0)
+            .single()
+            .map(|d| d.fixed_offset()))
     }
 }
 
@@ -219,6 +226,35 @@ mod tests {
         }
         payload.as_object_mut().unwrap().remove("state");
         assert!(serde_json::from_value::<Status>(payload).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn decode_accepts_recording_dates_before_the_epoch() -> Result<()> {
+        unsafe extern "C" fn action(_: i32, _: *const c_char, _: f64) {}
+        unsafe extern "C" fn poll(_: *mut u8, _: usize) -> usize {
+            0
+        }
+        unsafe extern "C" fn decode(path: *const c_char, _: *const c_char) -> f64 {
+            match unsafe { CStr::from_ptr(path) }.to_bytes() {
+                b"archive.mov" => -86400.,
+                b"before.mov" => -0.5,
+                b"epoch.mov" => 0.,
+                b"undated.wav" => f64::NAN,
+                _ => f64::INFINITY,
+            }
+        }
+        let platform = Platform::fake(action, poll, decode);
+        let timestamp = |path: &str| {
+            platform
+                .decode(Path::new(path), Path::new("out.pcm"))
+                .map(|d| d.map(|t| t.timestamp()))
+        };
+        assert_eq!(timestamp("archive.mov")?, Some(-86400));
+        assert_eq!(timestamp("before.mov")?, Some(-1));
+        assert_eq!(timestamp("epoch.mov")?, Some(0));
+        assert_eq!(timestamp("undated.wav")?, None);
+        assert!(timestamp("missing.wav").is_err());
         Ok(())
     }
 
@@ -293,6 +329,23 @@ mod tests {
                 (expected_code, expected_path.as_bytes(), expected_value)
             );
         }
+    }
+
+    #[test]
+    fn nearby_aliases_across_the_antimeridian_are_ambiguous() {
+        let fix = Location {
+            lat: Some(0.),
+            lon: Some(179.9998),
+            accuracy: Some(10.),
+            locality: Some("Locality".into()),
+        };
+        let rooms = [("Room A", 179.9997), ("Room B", -179.9999)].map(|(name, lon)| Place {
+            name: name.into(),
+            lat: 0.,
+            lon,
+        });
+        assert_eq!(fix.suggestion(&rooms), fix.locality);
+        assert_eq!(fix.suggestion(&rooms[1..]), Some(rooms[1].name.clone()));
     }
 
     #[test]

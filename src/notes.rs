@@ -79,7 +79,15 @@ pub fn render(e: &Entry, template: &str, link: bool) -> Result<String> {
         fields.insert("date", e.start.format("%Y-%m-%d").to_string());
         fields.insert("time", e.start.format("%H:%M:%S %:z").to_string());
     }
-    for key in ["participants", "location", "tags", "date", "time"] {
+    for key in [
+        "participants",
+        "location",
+        "tags",
+        "date",
+        "time",
+        "recorded",
+        "imported",
+    ] {
         fields.entry(key).or_default();
     }
     fields.insert(
@@ -153,25 +161,32 @@ pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i6
         return Ok(());
     }
     if matches!(choice, Choice::Copy) {
+        // An explicit new destination supersedes any interrupted write.
+        e.publishing = None;
         e.copy_pending = true;
         e.phase = Phase::Exporting;
         e.save(root)?;
     }
+    let note = render(e, &s.template, s.link)?;
+    let digest = hash(note.as_bytes());
     if let Some(p) = &e.publishing {
         // Older entries recorded only the destination of an interrupted copy.
         if e.receipt.as_ref().is_some_and(|r| r.path != p.path) {
             e.copy_pending = true;
         }
         if external(&p.path)?.as_ref() == Some(&p.hash) {
-            return finish(root, e, now);
-        }
-        if e.receipt.is_none() && p.path.try_exists()? {
+            if digest == p.hash {
+                return finish(root, e, now);
+            }
+            // The interrupted write landed, but the transcript has since changed.
+            // Refresh that same destination with the usual external edit check.
+            e.receipt = Some(p.clone());
+            e.copy_pending = false;
+        } else if e.receipt.is_none() && p.path.try_exists()? {
             e.receipt = Some(p.clone());
         }
         e.publishing = None;
     }
-    let note = render(e, &s.template, s.link)?;
-    let digest = hash(note.as_bytes());
     let old = e.receipt.clone().filter(|_| !e.copy_pending);
     if let Some(receipt) = &old
         && !receipt.path.try_exists()?
@@ -238,4 +253,75 @@ pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i6
         }
     }
     finish(root, e, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{engine::Turn, library::load};
+
+    fn failed_refresh(root: &Path) -> Result<(Settings, Entry, PathBuf)> {
+        let (s, _) = load(root)?;
+        let mut e = Entry::new(&s);
+        e.turns.push(Turn {
+            text: "First revision".into(),
+            ..Default::default()
+        });
+        publish(root, &mut e, &s, Choice::Auto, 1)?;
+        let path = e.receipt.as_ref().unwrap().path.clone();
+        fs::rename(&path, root.join("moved.md"))?;
+        fs::create_dir(&path)?;
+        assert!(publish(root, &mut e, &s, Choice::Auto, 2).is_err());
+        e.phase = Phase::Failed;
+        e.save(root)?;
+        Ok((s, load(root)?.1.remove(0), path))
+    }
+
+    #[test]
+    fn save_as_new_after_failed_refresh_skips_the_old_destination() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (s, mut e, path) = failed_refresh(root)?;
+        let original = fs::read(root.join("moved.md"))?;
+        publish(root, &mut e, &s, Choice::Copy, 3)?;
+        assert!(path.is_dir());
+        assert_eq!(fs::read(e.receipt.unwrap().path)?, original);
+        assert_eq!(fs::read(root.join("moved.md"))?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn edits_after_a_failed_refresh_reach_the_note() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (s, mut e, path) = failed_refresh(root)?;
+        fs::remove_dir(&path)?;
+        fs::rename(root.join("moved.md"), &path)?;
+        e.turns[0].text = "Latest revision".into();
+        publish(root, &mut e, &s, Choice::Auto, 3)?;
+        assert_eq!(e.phase, Phase::Complete);
+        assert!(fs::read_to_string(path)?.contains("Latest revision"));
+        assert_eq!(fs::read_dir(s.export)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn previewed_recording_slot_is_blank_for_an_undated_import() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (s, _) = load(dir.path())?;
+        let template = "Recorded [{{recorded}}]\n{{transcript}}";
+        let sample = Entry::new(&s);
+        assert!(
+            render(&sample, template, false)?
+                .contains(&format!("Recorded [{}]", sample.start.to_rfc3339()))
+        );
+        let both = "Imported [{{imported}}] Recorded [{{recorded}}]\n{{transcript}}";
+        assert!(render(&sample, both, false)?.contains("Imported []"));
+        fs::write(&sample.audio, b"fixture")?;
+        let imported = Entry::import(&s, sample.audio)?;
+        let note = render(&imported, template, false)?;
+        assert!(note.contains("Recorded []"));
+        assert!(!note.contains("recorded:"));
+        Ok(())
+    }
 }
