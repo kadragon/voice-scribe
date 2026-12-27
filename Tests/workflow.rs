@@ -1130,7 +1130,13 @@ fn refreshed_note_links_only_to_the_original_import() -> Result<()> {
     let url = url::Url::from_file_path(&e.audio).unwrap();
     assert!(fs::read_to_string(&note)?.contains(url.as_str()));
 
+    // The volume can be offline while the transcript is being edited.
     fs::rename(&e.audio, root.join("moved.wav"))?;
+    e.turns[0].text = "Offline edit".into();
+    publish(root, &mut e, &s, Choice::Auto, NOW)?;
+    let text = fs::read_to_string(&note)?;
+    assert!(text.contains("Offline edit") && text.contains(url.as_str()));
+
     wave(&e.audio, std::iter::repeat_n(900, source.frames))?;
     e.turns[0].text = "Corrected".into();
     publish(root, &mut e, &s, Choice::Auto, NOW)?;
