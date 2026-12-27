@@ -79,7 +79,15 @@ pub fn render(e: &Entry, template: &str, link: bool) -> Result<String> {
         fields.insert("date", e.start.format("%Y-%m-%d").to_string());
         fields.insert("time", e.start.format("%H:%M:%S %:z").to_string());
     }
-    for key in ["participants", "location", "tags", "date", "time"] {
+    for key in [
+        "participants",
+        "location",
+        "tags",
+        "date",
+        "time",
+        "recorded",
+        "imported",
+    ] {
         fields.entry(key).or_default();
     }
     fields.insert(
@@ -294,6 +302,26 @@ mod tests {
         assert_eq!(e.phase, Phase::Complete);
         assert!(fs::read_to_string(path)?.contains("Latest revision"));
         assert_eq!(fs::read_dir(s.export)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn previewed_recording_slot_is_blank_for_an_undated_import() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (s, _) = load(dir.path())?;
+        let template = "Recorded [{{recorded}}]\n{{transcript}}";
+        let sample = Entry::new(&s);
+        assert!(
+            render(&sample, template, false)?
+                .contains(&format!("Recorded [{}]", sample.start.to_rfc3339()))
+        );
+        let both = "Imported [{{imported}}] Recorded [{{recorded}}]\n{{transcript}}";
+        assert!(render(&sample, both, false)?.contains("Imported []"));
+        fs::write(&sample.audio, b"fixture")?;
+        let imported = Entry::import(&s, sample.audio)?;
+        let note = render(&imported, template, false)?;
+        assert!(note.contains("Recorded []"));
+        assert!(!note.contains("recorded:"));
         Ok(())
     }
 }
