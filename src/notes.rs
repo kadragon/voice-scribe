@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::{CString, c_char, c_int, c_uint},
     fs,
-    io::Write,
+    io::{self, Write},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -156,7 +158,70 @@ fn finish(root: &Path, e: &mut Entry, now: i64) -> Result<()> {
     }
     e.save(root)
 }
+
+// macOS renamex_np exchanges both names atomically. Never fall back to a
+// destructive rename on volumes that do not support RENAME_SWAP.
+fn swap_files(a: &Path, b: &Path) -> io::Result<()> {
+    unsafe extern "C" {
+        fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
+    }
+    const RENAME_SWAP: c_uint = 0x00000002;
+    let a = CString::new(a.as_os_str().as_bytes())?;
+    let b = CString::new(b.as_os_str().as_bytes())?;
+    // SAFETY: Both NUL-terminated paths live through the call.
+    if unsafe { renamex_np(a.as_ptr(), b.as_ptr(), RENAME_SWAP) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn replace_note(
+    mut temp: tempfile::NamedTempFile,
+    path: &Path,
+    expected: &str,
+    written: &str,
+    mut swap: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<bool> {
+    if external(path)?.as_deref() != Some(expected) {
+        return Ok(false);
+    }
+    match swap(temp.path(), path) {
+        Ok(()) => temp.disable_cleanup(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    }
+    // The staging name now holds the actual displaced file. Keep it on any
+    // error, including a failed rollback, instead of unlinking it on drop.
+    let displaced = external(temp.path());
+    if matches!(&displaced, Ok(Some(d)) if d == expected) {
+        fs::remove_file(temp.path())?;
+        return Ok(true);
+    }
+    // A second writer may race the rollback too. Check both sides again
+    // and only discard our own generated content.
+    if external(path)?.as_deref() == Some(written) {
+        swap(temp.path(), path)?;
+        if external(temp.path())?.as_deref() == Some(written) {
+            fs::remove_file(temp.path())?;
+        }
+    }
+    displaced?;
+    Ok(false)
+}
+
 pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i64) -> Result<()> {
+    publish_with_swap(root, e, s, choice, now, swap_files)
+}
+
+fn publish_with_swap(
+    root: &Path,
+    e: &mut Entry,
+    s: &Settings,
+    choice: Choice,
+    now: i64,
+    swap: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> Result<()> {
     if matches!(choice, Choice::Cancel) {
         return Ok(());
     }
@@ -200,7 +265,14 @@ pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i6
         .as_ref()
         .and_then(|r| r.path.parent())
         .unwrap_or(&s.export);
-    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+    let mut temp = if old.is_some() {
+        tempfile::Builder::new()
+            .prefix("Voice Scribe Recovery ")
+            .suffix(".md.bak")
+            .tempfile_in(folder)?
+    } else {
+        tempfile::NamedTempFile::new_in(folder)?
+    };
     temp.write_all(note.as_bytes())?;
     temp.as_file().sync_all()?;
     e.phase = Phase::Exporting;
@@ -211,15 +283,18 @@ pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i6
         };
         e.publishing = Some(Receipt {
             path: r.path.clone(),
-            hash: digest,
+            hash: digest.clone(),
         });
         e.save(root)?;
-        if external(&r.path)?.as_ref() != Some(&expected) {
-            e.phase = Phase::Conflict;
+        let replaced = replace_note(temp, &r.path, &expected, &digest, swap);
+        if !matches!(replaced, Ok(true)) {
+            // A failed rollback can leave our bytes at the destination.
+            // Do not let a retry infer success from that digest alone.
             e.publishing = None;
+            replaced?;
+            e.phase = Phase::Conflict;
             return e.save(root);
         }
-        temp.persist(r.path)?;
     } else {
         let clean = e
             .title()
@@ -261,6 +336,97 @@ pub fn publish(root: &Path, e: &mut Entry, s: &Settings, choice: Choice, now: i6
 mod tests {
     use super::*;
     use crate::{engine::Turn, library::load};
+
+    #[test]
+    fn edit_at_replacement_survives_refresh_and_confirmed_overwrite() -> Result<()> {
+        for overwrite in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let root = dir.path();
+            let (s, _) = load(root)?;
+            let mut e = Entry::new(&s);
+            fs::write(&e.audio, b"synthetic audio")?;
+            publish(root, &mut e, &s, Choice::Auto, 1)?;
+            let old = e.receipt.clone().unwrap();
+            let choice = if overwrite {
+                fs::write(&old.path, "confirmed edit")?;
+                Choice::Overwrite(external(&old.path)?.unwrap())
+            } else {
+                Choice::Auto
+            };
+            e.topic = "Local revision".into();
+            let mut first = true;
+            publish_with_swap(root, &mut e, &s, choice, 2, |temp, path| {
+                if first {
+                    first = false;
+                    let edit = root.join("editor.md");
+                    fs::write(&edit, "late edit")?;
+                    fs::rename(edit, path)?;
+                }
+                swap_files(temp, path)
+            })?;
+            let mut e = load(root)?.1.remove(0);
+            assert_eq!(e.phase, Phase::Conflict);
+            assert_eq!(e.receipt.as_ref(), Some(&old));
+            assert!(e.publishing.is_none());
+            assert_eq!(fs::read_to_string(&old.path)?, "late edit");
+            assert_eq!(fs::read_dir(&s.export)?.count(), 1);
+            publish(root, &mut e, &s, Choice::Copy, 3)?;
+            assert_eq!(fs::read_to_string(old.path)?, "late edit");
+            let copy = fs::read_to_string(&e.receipt.as_ref().unwrap().path)?;
+            assert_eq!(copy, render(&e, &s.template, false)?);
+            assert_eq!(fs::read(e.audio)?, b"synthetic audio");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn second_edit_during_rollback_keeps_both_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (s, _) = load(root)?;
+        let mut e = Entry::new(&s);
+        publish(root, &mut e, &s, Choice::Auto, 1)?;
+        e.topic = "Local revision".into();
+        let mut backup = PathBuf::new();
+        let mut edits = ["first edit", "second edit"].into_iter();
+        publish_with_swap(root, &mut e, &s, Choice::Auto, 2, |temp, path| {
+            backup = temp.to_owned();
+            fs::write(path, edits.next().unwrap())?;
+            swap_files(temp, path)
+        })?;
+        assert_eq!(e.phase, Phase::Conflict);
+        let path = e.receipt.unwrap().path;
+        assert_eq!(fs::read_to_string(&path)?, "first edit");
+        assert_eq!(fs::read_to_string(backup)?, "second edit");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_rollback_keeps_the_edit_and_retry_requires_confirmation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (s, _) = load(root)?;
+        let mut e = Entry::new(&s);
+        publish(root, &mut e, &s, Choice::Auto, 1)?;
+        e.topic = "Local revision".into();
+        let mut backup = PathBuf::new();
+        let result = publish_with_swap(root, &mut e, &s, Choice::Auto, 2, |temp, path| {
+            if backup.exists() {
+                return Err(io::Error::other("rollback failed"));
+            }
+            backup = temp.to_owned();
+            fs::write(path, "late edit")?;
+            swap_files(temp, path)
+        });
+        assert!(result.is_err());
+        e.phase = Phase::Failed;
+        e.save(root)?;
+        let mut e = load(root)?.1.remove(0);
+        publish(root, &mut e, &s, Choice::Auto, 3)?;
+        assert_eq!(e.phase, Phase::Conflict);
+        assert_eq!(fs::read_to_string(backup)?, "late edit");
+        Ok(())
+    }
 
     fn failed_refresh(root: &Path) -> Result<(Settings, Entry, PathBuf)> {
         let (s, _) = load(root)?;
