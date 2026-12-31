@@ -159,21 +159,62 @@ fn finish(root: &Path, e: &mut Entry, now: i64) -> Result<()> {
     e.save(root)
 }
 
-// macOS renamex_np exchanges both names atomically. Never fall back to a
-// destructive rename on volumes that do not support RENAME_SWAP.
-fn swap_files(a: &Path, b: &Path) -> io::Result<()> {
+// macOS <sys/stdio.h>
+const RENAME_SWAP: c_uint = 0x00000002;
+const RENAME_EXCL: c_uint = 0x00000004;
+
+fn rename_note(a: &Path, b: &Path, flags: c_uint) -> io::Result<()> {
     unsafe extern "C" {
         fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
     }
-    const RENAME_SWAP: c_uint = 0x00000002;
     let a = CString::new(a.as_os_str().as_bytes())?;
     let b = CString::new(b.as_os_str().as_bytes())?;
     // SAFETY: Both NUL-terminated paths live through the call.
-    if unsafe { renamex_np(a.as_ptr(), b.as_ptr(), RENAME_SWAP) } == 0 {
+    if unsafe { renamex_np(a.as_ptr(), b.as_ptr(), flags) } == 0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+fn swap_files(a: &Path, b: &Path) -> io::Result<()> {
+    rename_note(a, b, RENAME_SWAP)
+}
+
+// Some volumes only support exclusive moves. Reserve the displaced note
+// first, then install or restore without replacing any new arrival.
+fn replace_exclusive(
+    mut temp: tempfile::NamedTempFile,
+    path: &Path,
+    expected: &str,
+) -> Result<bool> {
+    let backup = temp.path().with_extension("previous.md.bak");
+    match rename_note(path, &backup, RENAME_EXCL) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    }
+    let result = external(&backup).and_then(|actual| {
+        if actual.as_deref() != Some(expected) {
+            return Ok(false);
+        }
+        match rename_note(temp.path(), path, RENAME_EXCL) {
+            Ok(()) => {
+                temp.disable_cleanup(true);
+                let _ = fs::remove_file(&backup);
+                Ok(true)
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(err) => Err(err.into()),
+        }
+    });
+    if !matches!(result, Ok(true))
+        && let Err(err) = rename_note(&backup, path, RENAME_EXCL)
+        && err.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(err.into());
+    }
+    result
 }
 
 fn replace_note(
@@ -188,6 +229,9 @@ fn replace_note(
     }
     match swap(temp.path(), path) {
         Ok(()) => temp.disable_cleanup(true),
+        Err(err) if err.kind() == io::ErrorKind::Unsupported => {
+            return replace_exclusive(temp, path, expected);
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(err.into()),
     }
@@ -195,7 +239,7 @@ fn replace_note(
     // error, including a failed rollback, instead of unlinking it on drop.
     let displaced = external(temp.path());
     if matches!(&displaced, Ok(Some(d)) if d == expected) {
-        fs::remove_file(temp.path())?;
+        temp.disable_cleanup(false);
         return Ok(true);
     }
     // A second writer may race the rollback too. Check both sides again
@@ -203,7 +247,7 @@ fn replace_note(
     if external(path)?.as_deref() == Some(written) {
         swap(temp.path(), path)?;
         if external(temp.path())?.as_deref() == Some(written) {
-            fs::remove_file(temp.path())?;
+            temp.disable_cleanup(false);
         }
     }
     displaced?;
@@ -425,6 +469,61 @@ mod tests {
         publish(root, &mut e, &s, Choice::Auto, 3)?;
         assert_eq!(e.phase, Phase::Conflict);
         assert_eq!(fs::read_to_string(backup)?, "late edit");
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_failure_does_not_invalidate_a_successful_refresh() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (s, _) = load(root)?;
+        let mut e = Entry::new(&s);
+        publish(root, &mut e, &s, Choice::Auto, 1)?;
+        e.topic = "Local revision".into();
+        let permissions = s.export.metadata()?.permissions();
+        let result = publish_with_swap(root, &mut e, &s, Choice::Auto, 2, |temp, path| {
+            swap_files(temp, path)?;
+            fs::set_permissions(&s.export, fs::Permissions::from_mode(0o500))
+        });
+        fs::set_permissions(&s.export, permissions)?;
+        result?;
+        let e = load(root)?.1.remove(0);
+        assert_eq!(e.phase, Phase::Complete);
+        let receipt = e.receipt.as_ref().unwrap();
+        assert_eq!(external(&receipt.path)?.as_ref(), Some(&receipt.hash));
+        let note = fs::read_to_string(&receipt.path)?;
+        assert_eq!(note, render(&e, DEFAULT, false)?);
+        Ok(())
+    }
+
+    #[test]
+    fn exclusive_moves_refresh_or_restore_without_swap_support() -> Result<()> {
+        for collision in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let root = dir.path();
+            let (s, _) = load(root)?;
+            let mut e = Entry::new(&s);
+            publish(root, &mut e, &s, Choice::Auto, 1)?;
+            let old = e.receipt.clone().unwrap();
+            e.topic = "Local revision".into();
+            publish_with_swap(root, &mut e, &s, Choice::Auto, 2, |_, path| {
+                if collision {
+                    fs::write(path, "late edit")?;
+                }
+                Err(io::ErrorKind::Unsupported.into())
+            })?;
+            let note = fs::read_to_string(old.path)?;
+            if collision {
+                assert_eq!(e.phase, Phase::Conflict);
+                assert_eq!(note, "late edit");
+            } else {
+                assert_eq!(e.phase, Phase::Complete);
+                assert_eq!(note, render(&e, &s.template, false)?);
+            }
+            assert_eq!(fs::read_dir(s.export)?.count(), 1);
+        }
         Ok(())
     }
 
