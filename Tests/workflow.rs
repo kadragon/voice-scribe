@@ -178,6 +178,7 @@ fn conflict_choices_and_recheck() -> Result<()> {
     assert_eq!(fs::read_to_string(&path)?, "concurrent");
     write(&mut e, Choice::Overwrite(external(&path)?.unwrap()))?;
     assert_eq!(e.phase, Phase::Complete);
+    assert_eq!(fs::read_to_string(&path)?, render(&e, &s.template, s.link)?);
     fs::write(&path, "preserve")?;
     write(&mut e, Choice::Copy)?;
     assert_eq!(fs::read_to_string(&path)?, "preserve");
