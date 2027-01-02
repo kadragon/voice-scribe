@@ -1,6 +1,8 @@
 # Voice Scribe
 
-[검증 결과](docs/validation.md) · [GitHub 이슈](https://github.com/kadragon/voice-scribe/issues)
+[검증 결과](docs/validation.md) · [GitHub 이슈](https://github.com/kadragon/voice-scribe/issues) · [기여 안내](CONTRIBUTING.md)
+
+**English summary:** Voice Scribe records your microphone, system audio or both, or imports audio files, and saves the transcripts as Markdown notes. Transcription runs locally on your Mac once you have downloaded a speech model. It requires an Apple silicon Mac with macOS 15 or later. The rest of this README is in Korean, but the app menus are available in Korean and English. To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md). The app code is available under the [MIT License](LICENSE).
 
 마이크와 시스템 소리를 녹음하거나 음성 파일을 가져오면 Mac에서 전사합니다. 녹음 정보는 YAML로, 전사문과 시간 표시, 책갈피는 Markdown 본문에 저장합니다. Obsidian을 열어 둘 필요는 없습니다. 앱과 보관함, 전사 작업은 Rust로 구현했고 macOS 기능은 Swift로 연결합니다.
 
@@ -64,7 +66,7 @@ Voice Scribe를 응용 프로그램 폴더로 옮겨 실행합니다. macOS가 �
 | [Whisper Small / Base](https://huggingface.co/ggerganov/whisper.cpp) | 488 / 148 MB | MIT |
 | [WeSpeaker](https://huggingface.co/FinDIT-Studio/dia-models) · 선택 사항, 화자 구분 | 27 MB | Apache-2.0 |
 
-오류를 제보할 때는 앱과 macOS 버전, 합성 음성으로 재현하는 방법을 적어 주세요. 실제 녹음과 전사문, 프로필, 위치, 개인 경로는 제외하세요.
+오류를 제보할 때는 앱과 macOS 버전, 합성 음성으로 재현하는 방법을 적어 주세요. 실제 녹음과 전사문, 프로필, 위치, 개인 경로는 제외하세요. 코드나 문서를 고치려면 [기여 안내](CONTRIBUTING.md)를 참고하세요.
 
 ## 화면 구성과 구현
 
