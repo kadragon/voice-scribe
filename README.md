@@ -2,6 +2,8 @@
 
 [검증 결과](docs/validation.md) · [GitHub 이슈](https://github.com/kadragon/voice-scribe/issues) · [기여 안내](CONTRIBUTING.md)
 
+**English summary:** Voice Scribe records your microphone, system audio or both, or imports audio files, and saves the transcripts as Markdown notes. Transcription runs locally on your Mac once you have downloaded a speech model. It requires an Apple silicon Mac with macOS 15 or later. The rest of this README is in Korean, but the app menus are available in Korean and English. To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md). The app code is available under the [MIT License](LICENSE).
+
 마이크와 시스템 소리를 녹음하거나 음성 파일을 가져오면 Mac에서 전사합니다. 녹음 정보는 YAML로, 전사문과 시간 표시, 책갈피는 Markdown 본문에 저장합니다. Obsidian을 열어 둘 필요는 없습니다. 앱과 보관함, 전사 작업은 Rust로 구현했고 macOS 기능은 Swift로 연결합니다.
 
 **[Voice Scribe 1.0.2 다운로드](https://github.com/kadragon/voice-scribe/releases/tag/v1.0.2) · Apple Silicon Mac, macOS 15 이상**
